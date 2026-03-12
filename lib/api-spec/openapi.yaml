@@ -3,13 +3,15 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Multiplayer Monopoly API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: rooms
+    description: Room operations
 paths:
   /healthz:
     get:
@@ -24,6 +26,20 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+  /rooms:
+    get:
+      operationId: listRooms
+      tags: [rooms]
+      summary: List active rooms
+      responses:
+        "200":
+          description: List of active rooms
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RoomSummary"
 components:
   schemas:
     HealthStatus:
@@ -33,4 +49,17 @@ components:
           type: string
       required:
         - status
-
+    RoomSummary:
+      type: object
+      properties:
+        roomId:
+          type: string
+        playerCount:
+          type: integer
+        phase:
+          type: string
+          enum: [waiting, playing, ended]
+      required:
+        - roomId
+        - playerCount
+        - phase

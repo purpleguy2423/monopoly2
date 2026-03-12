@@ -1,0 +1,17 @@
+packages:
+  "framer-motion": "For stunning layout animations of player tokens moving across the board, and dice rolling animations."
+  "socket.io-client": "Real-time communication with the backend game engine."
+  "clsx": "Utility for constructing CSS class names conditionally."
+  "tailwind-merge": "Utility for merging Tailwind CSS classes without style conflicts."
+  "lucide-react": "Beautiful consistent icons for UI elements."
+  "react-confetti": "To show celebration confetti when a player wins the game."
+
+images:
+  - path: "artifacts/monopoly/public/images/hero-bg.png"
+    description: "A vibrant, colorful abstract background with scattered 3D board game elements like dice, golden coins, and glossy property cards, soft lighting, 4k, playful and modern aesthetic."
+    aspect_ratio: "16:9"
+
+notes:
+  - "The backend provides a Socket.IO server mounted at the same host with path /socket.io"
+  - "GameState is maintained on the server and broadcasted to clients."
+  - "Frontend uses standard React contexts to supply Socket connections across the app."
