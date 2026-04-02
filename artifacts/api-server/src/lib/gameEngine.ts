@@ -18,6 +18,7 @@ export interface Player {
   getOutOfJailCards: number;
   isActive: boolean;
   bankrupt: boolean;
+  isAI: boolean;
 }
 
 export interface PropertyOwnership {
@@ -70,7 +71,7 @@ export function createGame(roomId: string): GameState {
   };
 }
 
-export function addPlayer(game: GameState, playerId: string, name: string): Player | null {
+export function addPlayer(game: GameState, playerId: string, name: string, isAI = false): Player | null {
   if (game.players.length >= 6 || game.phase !== "waiting") return null;
   const color = PLAYER_COLORS[game.players.length];
   const player: Player = {
@@ -85,9 +86,19 @@ export function addPlayer(game: GameState, playerId: string, name: string): Play
     getOutOfJailCards: 0,
     isActive: true,
     bankrupt: false,
+    isAI,
   };
   game.players.push(player);
   return player;
+}
+
+export function addAIPlayer(game: GameState): Player | null {
+  if (game.players.length >= 6 || game.phase !== "waiting") return null;
+  const aiNames = ["HAL 9000", "Deep Blue", "AlphaGo", "Watson", "JARVIS", "GLaDOS"];
+  const usedNames = new Set(game.players.map(p => p.name));
+  const name = aiNames.find(n => !usedNames.has(n)) || `AI ${game.players.length}`;
+  const aiId = `ai_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  return addPlayer(game, aiId, name, true);
 }
 
 export function removePlayer(game: GameState, playerId: string): void {

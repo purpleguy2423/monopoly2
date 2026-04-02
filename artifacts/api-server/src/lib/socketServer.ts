@@ -3,6 +3,7 @@ import { type Server as HttpServer } from "http";
 import {
   createGame,
   addPlayer,
+  addAIPlayer,
   removePlayer,
   startGame,
   rollDice,
@@ -12,6 +13,7 @@ import {
   useGetOutOfJailCard,
   type GameState,
 } from "./gameEngine.js";
+import { scheduleAITurn } from "./aiPlayer.js";
 
 const games = new Map<string, GameState>();
 const playerRooms = new Map<string, string>();
@@ -29,6 +31,22 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
     path: "/socket.io",
   });
 
+  const broadcastState = (roomId: string) => {
+    const game = games.get(roomId);
+    if (game) io.to(roomId).emit("game_state", game);
+  };
+
+  const triggerAIIfNeeded = (game: GameState, roomId: string) => {
+    const current = game.players[game.currentPlayerIndex];
+    if (current && current.isAI && !current.bankrupt && game.phase === "playing" && !game.pendingAction) {
+      scheduleAITurn(
+        game,
+        (event, data) => io.to(roomId).emit(event as string, data),
+        () => broadcastState(roomId)
+      );
+    }
+  };
+
   io.on("connection", (socket) => {
     console.log(`Socket connected: ${socket.id}`);
 
@@ -41,7 +59,7 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       playerRooms.set(socket.id, roomId);
       socket.join(roomId);
       cb({ roomId, player, game });
-      io.to(roomId).emit("game_state", game);
+      broadcastState(roomId);
       console.log(`Room ${roomId} created by ${playerName}`);
     });
 
@@ -55,9 +73,37 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       playerRooms.set(socket.id, roomId);
       socket.join(roomId);
       cb({ roomId, player, game });
-      io.to(roomId).emit("game_state", game);
+      broadcastState(roomId);
       io.to(roomId).emit("player_joined", { playerName: player.name, playerCount: game.players.length });
       console.log(`${playerName} joined room ${roomId}`);
+    });
+
+    socket.on("add_ai", (_: any, cb: Function) => {
+      const roomId = playerRooms.get(socket.id);
+      if (!roomId) { cb?.({ error: "Not in a room" }); return; }
+      const game = games.get(roomId);
+      if (!game) { cb?.({ error: "Room not found" }); return; }
+      if (game.players[0]?.id !== socket.id) { cb?.({ error: "Only the host can add AI" }); return; }
+      if (game.phase !== "waiting") { cb?.({ error: "Game already started" }); return; }
+      const aiPlayer = addAIPlayer(game);
+      if (!aiPlayer) { cb?.({ error: "Cannot add more players" }); return; }
+      cb?.({ success: true, player: aiPlayer });
+      broadcastState(roomId);
+      io.to(roomId).emit("player_joined", { playerName: aiPlayer.name, playerCount: game.players.length });
+      console.log(`AI player ${aiPlayer.name} added to room ${roomId}`);
+    });
+
+    socket.on("remove_ai", ({ playerId }: { playerId: string }, cb: Function) => {
+      const roomId = playerRooms.get(socket.id);
+      if (!roomId) { cb?.({ error: "Not in a room" }); return; }
+      const game = games.get(roomId);
+      if (!game) { cb?.({ error: "Room not found" }); return; }
+      if (game.players[0]?.id !== socket.id) { cb?.({ error: "Only the host can remove AI" }); return; }
+      const aiPlayer = game.players.find(p => p.id === playerId && p.isAI);
+      if (!aiPlayer) { cb?.({ error: "AI player not found" }); return; }
+      removePlayer(game, playerId);
+      cb?.({ success: true });
+      broadcastState(roomId);
     });
 
     socket.on("start_game", (_: any, cb: Function) => {
@@ -69,8 +115,10 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       const started = startGame(game);
       if (!started) { cb?.({ error: "Need at least 2 players" }); return; }
       cb?.({ success: true });
-      io.to(roomId).emit("game_state", game);
+      broadcastState(roomId);
       io.to(roomId).emit("game_started", {});
+      // If first player is AI, schedule their turn
+      triggerAIIfNeeded(game, roomId);
     });
 
     socket.on("roll_dice", (_: any, cb: Function) => {
@@ -81,8 +129,10 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       const result = rollDice(game, socket.id);
       if (!result) { cb?.({ error: "Not your turn or game not active" }); return; }
       cb?.({ success: true, dice: result.dice, events: result.events });
-      io.to(roomId).emit("game_state", game);
+      broadcastState(roomId);
       io.to(roomId).emit("dice_rolled", { dice: result.dice, events: result.events, playerId: socket.id });
+      // If no pending action and next player is AI, trigger them
+      if (!game.pendingAction) triggerAIIfNeeded(game, roomId);
     });
 
     socket.on("buy_property", (_: any, cb: Function) => {
@@ -92,8 +142,9 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (!game) { cb?.({ error: "Room not found" }); return; }
       const result = buyProperty(game, socket.id);
       cb?.({ success: result.success, events: result.events });
-      io.to(roomId).emit("game_state", game);
+      broadcastState(roomId);
       io.to(roomId).emit("property_bought", { events: result.events, playerId: socket.id });
+      triggerAIIfNeeded(game, roomId);
     });
 
     socket.on("decline_buy", (_: any, cb: Function) => {
@@ -103,7 +154,8 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (!game) { cb?.({ error: "Room not found" }); return; }
       const result = declineBuy(game, socket.id);
       cb?.({ success: true, events: result.events });
-      io.to(roomId).emit("game_state", game);
+      broadcastState(roomId);
+      triggerAIIfNeeded(game, roomId);
     });
 
     socket.on("build_house", ({ spaceId }: { spaceId: number }, cb: Function) => {
@@ -113,9 +165,7 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (!game) { cb?.({ error: "Room not found" }); return; }
       const result = buildHouse(game, socket.id, spaceId);
       cb?.({ success: result.success, events: result.events });
-      if (result.success) {
-        io.to(roomId).emit("game_state", game);
-      }
+      if (result.success) broadcastState(roomId);
     });
 
     socket.on("use_jail_card", (_: any, cb: Function) => {
@@ -125,9 +175,7 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (!game) { cb?.({ error: "Room not found" }); return; }
       const result = useGetOutOfJailCard(game, socket.id);
       cb?.({ success: result.success, events: result.events });
-      if (result.success) {
-        io.to(roomId).emit("game_state", game);
-      }
+      if (result.success) broadcastState(roomId);
     });
 
     socket.on("get_state", (_: any, cb: Function) => {
@@ -145,10 +193,10 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
         if (game) {
           removePlayer(game, socket.id);
           io.to(roomId).emit("player_left", { playerId: socket.id });
-          io.to(roomId).emit("game_state", game);
-          if (game.players.length === 0) {
+          broadcastState(roomId);
+          if (game.players.filter(p => !p.isAI).length === 0) {
             games.delete(roomId);
-            console.log(`Room ${roomId} deleted (empty)`);
+            console.log(`Room ${roomId} deleted (no human players)`);
           }
         }
         playerRooms.delete(socket.id);

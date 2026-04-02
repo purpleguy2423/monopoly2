@@ -14,6 +14,7 @@ export interface Player {
   getOutOfJailCards: number;
   isActive: boolean;
   bankrupt: boolean;
+  isAI: boolean;
 }
 
 export interface PropertyOwnership {
@@ -55,6 +56,8 @@ interface SocketContextType {
   declineBuy: () => void;
   buildHouse: (spaceId: number) => void;
   useJailCard: () => void;
+  addAI: () => Promise<void>;
+  removeAI: (playerId: string) => void;
   myPlayer: Player | null;
 }
 
@@ -200,6 +203,21 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const addAI = (): Promise<void> => {
+    return new Promise((resolve, reject) => {
+      socket.emit("add_ai", {}, (res: any) => {
+        if (res?.error) { toast({ title: "Error", description: res.error, variant: "destructive" }); reject(res.error); return; }
+        resolve();
+      });
+    });
+  };
+
+  const removeAI = (playerId: string) => {
+    socket.emit("remove_ai", { playerId }, (res: any) => {
+      if (res?.error) toast({ title: "Error", description: res.error, variant: "destructive" });
+    });
+  };
+
   const myPlayer = gameState?.players.find(p => p.id === socket.id) || null;
 
   return (
@@ -216,6 +234,8 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
         declineBuy,
         buildHouse,
         useJailCard,
+        addAI,
+        removeAI,
         myPlayer,
       }}
     >
