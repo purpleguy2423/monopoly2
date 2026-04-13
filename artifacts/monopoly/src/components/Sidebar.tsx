@@ -1,16 +1,33 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useSocket } from "@/context/SocketContext";
 import { BOARD_SPACES, COLOR_HEX } from "@/lib/monopoly-data";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Home, Building, Lock, ArrowLeftRight } from "lucide-react";
+import { Home, Building, Lock, ArrowLeftRight, Loader2 } from "lucide-react";
 import { TradeModal } from "./TradeModal";
 
 export function Sidebar() {
   const { gameState, myPlayer, rollDice, buyProperty, declineBuy, buildHouse, useJailCard, acceptTrade, rejectTrade } = useSocket();
   const [tradeOpen, setTradeOpen] = useState(false);
+  const [isActing, setIsActing] = useState(false);
+  const prevStateKeyRef = useRef<string | null>(null);
+
+  // Unlock after any meaningful game state change: turn advance, new dice, or pending action appearing
+  useEffect(() => {
+    if (!gameState) return;
+    const key = `${gameState.currentPlayerIndex}|${gameState.lastDice?.join(",")}|${gameState.pendingAction?.type ?? ""}`;
+    if (prevStateKeyRef.current !== null && prevStateKeyRef.current !== key) {
+      setIsActing(false);
+    }
+    prevStateKeyRef.current = key;
+  }, [gameState]);
+
+  const act = (fn: () => void) => {
+    setIsActing(true);
+    fn();
+  };
 
   if (!gameState) return null;
 
@@ -106,13 +123,23 @@ export function Sidebar() {
                   for ${gameState.pendingAction.amount}?
                 </p>
                 <div className="flex gap-2">
-                  <Button className="flex-1" variant="default" onClick={buyProperty}>Buy</Button>
-                  <Button className="flex-1" variant="outline" onClick={declineBuy}>Pass</Button>
+                  <Button className="flex-1" variant="default" disabled={isActing} onClick={() => act(buyProperty)}>
+                    {isActing ? <Loader2 className="w-4 h-4 animate-spin" /> : "Buy"}
+                  </Button>
+                  <Button className="flex-1" variant="outline" disabled={isActing} onClick={() => act(declineBuy)}>Pass</Button>
                 </div>
               </div>
             ) : (
-              <Button size="lg" className="w-full font-bold text-lg h-14 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-xl shadow-emerald-500/20" onClick={rollDice}>
-                Roll Dice
+              <Button
+                size="lg"
+                disabled={isActing}
+                className="w-full font-bold text-lg h-14 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 shadow-xl shadow-emerald-500/20 disabled:opacity-60 disabled:cursor-not-allowed"
+                onClick={() => act(rollDice)}
+              >
+                {isActing
+                  ? <><Loader2 className="w-5 h-5 animate-spin mr-2" /> Rolling...</>
+                  : "Roll Dice"
+                }
               </Button>
             )}
 
