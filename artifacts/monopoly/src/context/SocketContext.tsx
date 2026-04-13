@@ -32,6 +32,15 @@ export interface PendingAction {
   cardText?: string;
 }
 
+export interface TradeOffer {
+  fromPlayerId: string;
+  toPlayerId: string;
+  offerMoney: number;
+  offerProperties: number[];
+  requestMoney: number;
+  requestProperties: number[];
+}
+
 export interface GameState {
   roomId: string;
   players: Player[];
@@ -42,6 +51,7 @@ export interface GameState {
   lastMessage: string;
   winner: string | null;
   pendingAction: PendingAction | null;
+  pendingTrade: TradeOffer | null;
 }
 
 interface SocketContextType {
@@ -58,6 +68,9 @@ interface SocketContextType {
   useJailCard: () => void;
   addAI: () => Promise<void>;
   removeAI: (playerId: string) => void;
+  proposeTrade: (offer: Omit<TradeOffer, "fromPlayerId">) => void;
+  acceptTrade: () => void;
+  rejectTrade: () => void;
   myPlayer: Player | null;
 }
 
@@ -218,6 +231,26 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
     });
   };
 
+  const proposeTrade = (offer: Omit<TradeOffer, "fromPlayerId">) => {
+    socket.emit("propose_trade", offer, (res: any) => {
+      if (res?.error) toast({ title: "Trade Error", description: res.error, variant: "destructive" });
+      else toast({ title: "Trade Proposed", description: "Waiting for the other player to respond." });
+    });
+  };
+
+  const acceptTrade = () => {
+    socket.emit("accept_trade", {}, (res: any) => {
+      if (res?.error) toast({ title: "Error", description: res.error, variant: "destructive" });
+      else if (res?.events?.length > 0) toast({ title: "Trade Complete!", description: res.events[0] });
+    });
+  };
+
+  const rejectTrade = () => {
+    socket.emit("reject_trade", {}, (res: any) => {
+      if (res?.error) toast({ title: "Error", description: res.error, variant: "destructive" });
+    });
+  };
+
   const myPlayer = gameState?.players.find(p => p.id === socket.id) || null;
 
   return (
@@ -236,6 +269,9 @@ export function SocketProvider({ children }: { children: React.ReactNode }) {
         useJailCard,
         addAI,
         removeAI,
+        proposeTrade,
+        acceptTrade,
+        rejectTrade,
         myPlayer,
       }}
     >

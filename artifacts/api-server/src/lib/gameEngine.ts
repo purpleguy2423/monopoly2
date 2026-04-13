@@ -42,6 +42,7 @@ export interface GameState {
   communityChestIndex: number;
   freeParkingPool: number;
   pendingAction: PendingAction | null;
+  pendingTrade: TradeOffer | null;
 }
 
 export interface PendingAction {
@@ -49,6 +50,15 @@ export interface PendingAction {
   spaceId?: number;
   amount?: number;
   cardText?: string;
+}
+
+export interface TradeOffer {
+  fromPlayerId: string;
+  toPlayerId: string;
+  offerMoney: number;
+  offerProperties: number[];
+  requestMoney: number;
+  requestProperties: number[];
 }
 
 const PLAYER_COLORS = ["#e74c3c", "#3498db", "#2ecc71", "#f39c12", "#9b59b6", "#1abc9c"];
@@ -68,6 +78,7 @@ export function createGame(roomId: string): GameState {
     communityChestIndex: 0,
     freeParkingPool: 0,
     pendingAction: null,
+    pendingTrade: null,
   };
 }
 
@@ -474,4 +485,90 @@ function advanceTurn(game: GameState) {
 
 export function getCurrentPlayer(game: GameState): Player | null {
   return game.players[game.currentPlayerIndex] || null;
+}
+
+export function proposeTrade(
+  game: GameState,
+  fromPlayerId: string,
+  offer: Omit<TradeOffer, "fromPlayerId">
+): { success: boolean; error?: string } {
+  if (game.phase !== "playing") return { success: false, error: "Game not in progress." };
+  if (game.pendingTrade) return { success: false, error: "A trade is already pending." };
+  if (game.pendingAction) return { success: false, error: "Resolve the current action first." };
+
+  const fromPlayer = game.players.find(p => p.id === fromPlayerId);
+  if (!fromPlayer || fromPlayer.bankrupt) return { success: false, error: "Player not found." };
+  if (fromPlayerId === offer.toPlayerId) return { success: false, error: "Cannot trade with yourself." };
+
+  const toPlayer = game.players.find(p => p.id === offer.toPlayerId);
+  if (!toPlayer || toPlayer.bankrupt) return { success: false, error: "Target player not found or bankrupt." };
+
+  if (offer.offerMoney < 0 || offer.requestMoney < 0) return { success: false, error: "Money amounts cannot be negative." };
+  if (fromPlayer.money < offer.offerMoney) return { success: false, error: "Not enough money to offer." };
+  if (toPlayer.money < offer.requestMoney) return { success: false, error: "Target player doesn't have that much money." };
+
+  for (const spaceId of offer.offerProperties) {
+    if (!fromPlayer.properties.includes(spaceId)) return { success: false, error: `You don't own property ${spaceId}.` };
+  }
+  for (const spaceId of offer.requestProperties) {
+    if (!toPlayer.properties.includes(spaceId)) return { success: false, error: `Target doesn't own property ${spaceId}.` };
+  }
+
+  game.pendingTrade = { fromPlayerId, ...offer };
+  game.lastMessage = `${fromPlayer.name} proposed a trade to ${toPlayer.name}.`;
+  return { success: true };
+}
+
+export function acceptTrade(game: GameState, playerId: string): { success: boolean; events: string[]; error?: string } {
+  const events: string[] = [];
+  if (!game.pendingTrade) return { success: false, events, error: "No pending trade." };
+  if (game.pendingTrade.toPlayerId !== playerId) return { success: false, events, error: "Not your trade to accept." };
+
+  const { fromPlayerId, toPlayerId, offerMoney, offerProperties, requestMoney, requestProperties } = game.pendingTrade;
+  const fromPlayer = game.players.find(p => p.id === fromPlayerId);
+  const toPlayer = game.players.find(p => p.id === toPlayerId);
+  if (!fromPlayer || !toPlayer) return { success: false, events, error: "Player not found." };
+
+  fromPlayer.money -= offerMoney;
+  toPlayer.money += offerMoney;
+  toPlayer.money -= requestMoney;
+  fromPlayer.money += requestMoney;
+
+  for (const spaceId of offerProperties) {
+    fromPlayer.properties = fromPlayer.properties.filter(id => id !== spaceId);
+    toPlayer.properties.push(spaceId);
+    if (game.ownership[spaceId]) game.ownership[spaceId].ownerId = toPlayerId;
+  }
+  for (const spaceId of requestProperties) {
+    toPlayer.properties = toPlayer.properties.filter(id => id !== spaceId);
+    fromPlayer.properties.push(spaceId);
+    if (game.ownership[spaceId]) game.ownership[spaceId].ownerId = fromPlayerId;
+  }
+
+  const summary: string[] = [];
+  if (offerMoney > 0) summary.push(`$${offerMoney}`);
+  if (offerProperties.length > 0) summary.push(`${offerProperties.length} property(ies)`);
+  const reqSummary: string[] = [];
+  if (requestMoney > 0) reqSummary.push(`$${requestMoney}`);
+  if (requestProperties.length > 0) reqSummary.push(`${requestProperties.length} property(ies)`);
+
+  events.push(`Trade complete! ${fromPlayer.name} gave ${summary.join(" + ") || "nothing"} for ${reqSummary.join(" + ") || "nothing"} from ${toPlayer.name}.`);
+  game.lastMessage = events[0];
+  game.pendingTrade = null;
+  return { success: true, events };
+}
+
+export function rejectTrade(game: GameState, playerId: string): { success: boolean; error?: string } {
+  if (!game.pendingTrade) return { success: false, error: "No pending trade." };
+  if (game.pendingTrade.toPlayerId !== playerId && game.pendingTrade.fromPlayerId !== playerId) {
+    return { success: false, error: "Not your trade." };
+  }
+  const fromPlayer = game.players.find(p => p.id === game.pendingTrade!.fromPlayerId);
+  const toPlayer = game.players.find(p => p.id === game.pendingTrade!.toPlayerId);
+  const isCancel = game.pendingTrade.fromPlayerId === playerId;
+  game.lastMessage = isCancel
+    ? `${fromPlayer?.name} cancelled the trade.`
+    : `${toPlayer?.name} rejected ${fromPlayer?.name}'s trade offer.`;
+  game.pendingTrade = null;
+  return { success: true };
 }

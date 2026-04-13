@@ -11,6 +11,9 @@ import {
   declineBuy,
   buildHouse,
   useGetOutOfJailCard,
+  proposeTrade,
+  acceptTrade,
+  rejectTrade,
   type GameState,
 } from "./gameEngine.js";
 import { scheduleAITurn } from "./aiPlayer.js";
@@ -175,6 +178,39 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (!game) { cb?.({ error: "Room not found" }); return; }
       const result = useGetOutOfJailCard(game, socket.id);
       cb?.({ success: result.success, events: result.events });
+      if (result.success) broadcastState(roomId);
+    });
+
+    socket.on("propose_trade", (offer: { toPlayerId: string; offerMoney: number; offerProperties: number[]; requestMoney: number; requestProperties: number[] }, cb: Function) => {
+      const roomId = playerRooms.get(socket.id);
+      if (!roomId) { cb?.({ error: "Not in a room" }); return; }
+      const game = games.get(roomId);
+      if (!game) { cb?.({ error: "Room not found" }); return; }
+      const result = proposeTrade(game, socket.id, offer);
+      cb?.({ success: result.success, error: result.error });
+      if (result.success) broadcastState(roomId);
+    });
+
+    socket.on("accept_trade", (_: any, cb: Function) => {
+      const roomId = playerRooms.get(socket.id);
+      if (!roomId) { cb?.({ error: "Not in a room" }); return; }
+      const game = games.get(roomId);
+      if (!game) { cb?.({ error: "Room not found" }); return; }
+      const result = acceptTrade(game, socket.id);
+      cb?.({ success: result.success, error: result.error, events: result.events });
+      if (result.success) {
+        broadcastState(roomId);
+        io.to(roomId).emit("trade_accepted", { events: result.events });
+      }
+    });
+
+    socket.on("reject_trade", (_: any, cb: Function) => {
+      const roomId = playerRooms.get(socket.id);
+      if (!roomId) { cb?.({ error: "Not in a room" }); return; }
+      const game = games.get(roomId);
+      if (!game) { cb?.({ error: "Room not found" }); return; }
+      const result = rejectTrade(game, socket.id);
+      cb?.({ success: result.success, error: result.error });
       if (result.success) broadcastState(roomId);
     });
 
