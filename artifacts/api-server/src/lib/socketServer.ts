@@ -212,6 +212,8 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (result.success) {
         broadcastState(roomId);
         io.to(roomId).emit("trade_accepted", { events: result.events });
+        // Resume AI turn if it was their turn when the trade resolved
+        triggerAIIfNeeded(game, roomId);
       }
     });
 
@@ -222,7 +224,11 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (!game) { cb?.({ error: "Room not found" }); return; }
       const result = rejectTrade(game, socket.id);
       cb?.({ success: result.success, error: result.error });
-      if (result.success) broadcastState(roomId);
+      if (result.success) {
+        broadcastState(roomId);
+        // Resume AI turn if the proposer was an AI and it's still their turn
+        triggerAIIfNeeded(game, roomId);
+      }
     });
 
     socket.on("get_state", (_: any, cb: Function) => {
