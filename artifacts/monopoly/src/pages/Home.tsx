@@ -6,7 +6,19 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, Bot, Users } from "lucide-react";
+import { Loader2, Bot, Users, Shuffle } from "lucide-react";
+
+const RANDOM_NAMES = [
+  "Rich Uncle", "Top Hat", "Iron Man", "Thimble Boss", "Wheelbarrow",
+  "Scottie Dog", "Battleship", "Race Car", "Boot King", "Mr. Moneybags",
+  "Park Place", "Boardwalk Baron", "Tax Dodger", "Hotel Mogul", "Rail Tycoon",
+  "Chance Taker", "Free Parker", "Jail Bird", "Go Getter", "Landlord",
+  "Penny Bags", "Deed Holder", "Rent Collector", "Utility King", "Token Tosser",
+];
+
+function randomName() {
+  return RANDOM_NAMES[Math.floor(Math.random() * RANDOM_NAMES.length)];
+}
 
 export function Home() {
   const [, setLocation] = useLocation();
@@ -87,15 +99,27 @@ export function Home() {
 
             <div className="space-y-2">
               <Label htmlFor="playerName" className="text-slate-700 font-bold">Your Name</Label>
-              <Input
-                id="playerName"
-                placeholder="Rich Uncle Pennybags"
-                value={name}
-                onChange={e => setName(e.target.value)}
-                onKeyDown={e => e.key === "Enter" && handlePlayVsAI()}
-                className="bg-white/80 h-12 text-lg font-semibold"
-                maxLength={15}
-              />
+              <div className="flex gap-2">
+                <Input
+                  id="playerName"
+                  placeholder="Rich Uncle Pennybags"
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  onKeyDown={e => e.key === "Enter" && handlePlayVsAI()}
+                  className="bg-white/80 h-12 text-lg font-semibold"
+                  maxLength={15}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="h-12 w-12 shrink-0 bg-white/80 border-slate-300 hover:bg-indigo-50 hover:border-indigo-400"
+                  title="Random name"
+                  onClick={() => setName(randomName())}
+                >
+                  <Shuffle className="w-5 h-5 text-indigo-600" />
+                </Button>
+              </div>
             </div>
 
             {/* Play vs AI */}
