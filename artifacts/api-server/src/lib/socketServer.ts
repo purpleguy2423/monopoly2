@@ -16,7 +16,7 @@ import {
   rejectTrade,
   type GameState,
 } from "./gameEngine.js";
-import { scheduleAITurn } from "./aiPlayer.js";
+import { scheduleAITurn, scheduleAITradeResponse } from "./aiPlayer.js";
 
 const games = new Map<string, GameState>();
 const playerRooms = new Map<string, string>();
@@ -41,7 +41,7 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
 
   const triggerAIIfNeeded = (game: GameState, roomId: string) => {
     const current = game.players[game.currentPlayerIndex];
-    if (current && current.isAI && !current.bankrupt && game.phase === "playing" && !game.pendingAction) {
+    if (current && current.isAI && !current.bankrupt && game.phase === "playing" && !game.pendingAction && !game.pendingTrade) {
       scheduleAITurn(
         game,
         (event, data) => io.to(roomId).emit(event as string, data),
@@ -188,7 +188,18 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (!game) { cb?.({ error: "Room not found" }); return; }
       const result = proposeTrade(game, socket.id, offer);
       cb?.({ success: result.success, error: result.error });
-      if (result.success) broadcastState(roomId);
+      if (result.success) {
+        broadcastState(roomId);
+        // If the trade target is an AI, schedule their auto-response
+        const targetPlayer = game.players.find(p => p.id === offer.toPlayerId);
+        if (targetPlayer?.isAI) {
+          scheduleAITradeResponse(
+            game,
+            (event, data) => io.to(roomId).emit(event as string, data),
+            () => broadcastState(roomId)
+          );
+        }
+      }
     });
 
     socket.on("accept_trade", (_: any, cb: Function) => {
