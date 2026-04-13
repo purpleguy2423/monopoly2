@@ -103,11 +103,21 @@ export function addPlayer(game: GameState, playerId: string, name: string, isAI 
   return player;
 }
 
+const AI_NAME_POOL = [
+  "Rich Bot", "Penny Hoarder", "Dice Roller", "Slum Lord", "Rail Baron",
+  "Tax Evader", "Hotel Mogul", "Boardwalk Boss", "Go Getter", "Free Parker",
+  "Chance Taker", "Deed Snatcher", "Rent Collector", "Top Hat Bot", "Iron Fist",
+  "The Thimble", "Wheelie", "Boot Kicker", "Scottie Bot", "Battlebot",
+  "Mortgage Mike", "Bankrupt Benny", "Double Dicer", "Jail Breaker", "Tycoon Tom",
+  "Property Pete", "Money Bags", "Utility Bill", "Corner Crusher", "Color King",
+];
+
 export function addAIPlayer(game: GameState): Player | null {
   if (game.players.length >= 6 || game.phase !== "waiting") return null;
-  const aiNames = ["HAL 9000", "Deep Blue", "AlphaGo", "Watson", "JARVIS", "GLaDOS"];
   const usedNames = new Set(game.players.map(p => p.name));
-  const name = aiNames.find(n => !usedNames.has(n)) || `AI ${game.players.length}`;
+  const available = AI_NAME_POOL.filter(n => !usedNames.has(n));
+  const shuffled = available.sort(() => Math.random() - 0.5);
+  const name = shuffled[0] || `Bot ${game.players.length}`;
   const aiId = `ai_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   return addPlayer(game, aiId, name, true);
 }
