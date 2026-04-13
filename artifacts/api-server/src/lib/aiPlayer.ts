@@ -14,31 +14,57 @@ const AI_THINK_DELAY_MS = 1200;
 const AI_ACTION_DELAY_MS = 800;
 const AI_TRADE_DELAY_MS = 1500;
 
+// Tracks which rooms have an AI turn actively scheduled to prevent double-scheduling
+const aiTurnInProgress = new Map<string, string>(); // roomId -> playerId
+
+// Call this from socketServer when a human action resolves an AI's pending trade
+export function releaseAITurnLock(roomId: string): void {
+  aiTurnInProgress.delete(roomId);
+}
+
 export function scheduleAITurn(
   game: GameState,
   emit: (event: string, data: unknown) => void,
-  onStateChange: () => void
+  onStateChange: () => void,
+  canProposeTrade = true
 ): void {
   const current = game.players[game.currentPlayerIndex];
   if (!current || !current.isAI || current.bankrupt || game.phase !== "playing") return;
 
-  setTimeout(() => {
-    if (game.phase !== "playing") return;
-    const player = game.players[game.currentPlayerIndex];
-    if (!player || !player.isAI || player.bankrupt) return;
+  // Prevent double-scheduling the same player in the same room
+  const inProgress = aiTurnInProgress.get(game.roomId);
+  if (inProgress === current.id) return;
+  aiTurnInProgress.set(game.roomId, current.id);
 
-    // Try to propose a trade before rolling (only when AI has properties and sees opportunity)
-    const tradeMade = tryAIProposeTrade(game, player.id, emit, onStateChange);
-    if (tradeMade) return; // Trade was proposed; the flow continues after it resolves
+  setTimeout(() => {
+    // Re-validate state hasn't changed while we waited
+    if (game.phase !== "playing" || game.pendingAction) {
+      aiTurnInProgress.delete(game.roomId);
+      return;
+    }
+    const player = game.players[game.currentPlayerIndex];
+    if (!player || !player.isAI || player.bankrupt || player.id !== current.id) {
+      aiTurnInProgress.delete(game.roomId);
+      return;
+    }
+
+    // Try to propose a trade (only if allowed and no trade active)
+    if (canProposeTrade && !game.pendingTrade) {
+      const tradeMade = tryAIProposeTrade(game, player.id, emit, onStateChange);
+      if (tradeMade) {
+        // Don't clear inProgress yet — trade resolution will clear it and resume
+        return;
+      }
+    }
 
     // Roll dice
+    aiTurnInProgress.delete(game.roomId);
     const result = rollDice(game, player.id);
     if (!result) return;
 
     emit("dice_rolled", { dice: result.dice, events: result.events, playerId: player.id });
     onStateChange();
 
-    // Handle pending action after a short delay
     if (game.pendingAction) {
       setTimeout(() => {
         if (game.phase !== "playing" || !game.pendingAction) return;
@@ -54,32 +80,23 @@ export function scheduleAITurn(
           onStateChange();
         }
 
-        // After resolving pending action, check if we should build houses
         setTimeout(() => {
           tryBuildHouses(game, player.id);
           onStateChange();
-
-          const next = game.players[game.currentPlayerIndex];
-          if (next && next.isAI && !next.bankrupt && game.phase === "playing") {
-            scheduleAITurn(game, emit, onStateChange);
-          }
+          chainNextAI(game, emit, onStateChange);
         }, AI_ACTION_DELAY_MS);
       }, AI_THINK_DELAY_MS);
     } else {
       setTimeout(() => {
         tryBuildHouses(game, player.id);
         onStateChange();
-
-        const next = game.players[game.currentPlayerIndex];
-        if (next && next.isAI && !next.bankrupt && game.phase === "playing") {
-          scheduleAITurn(game, emit, onStateChange);
-        }
+        chainNextAI(game, emit, onStateChange);
       }, AI_ACTION_DELAY_MS);
     }
   }, AI_THINK_DELAY_MS);
 }
 
-// Called when a trade offer targets an AI player — AI evaluates and auto-responds
+// Called when a trade offer targets an AI player — evaluates and auto-responds
 export function scheduleAITradeResponse(
   game: GameState,
   emit: (event: string, data: unknown) => void,
@@ -99,25 +116,34 @@ export function scheduleAITradeResponse(
       const result = acceptTrade(game, aiPlayer.id);
       if (result.success) {
         emit("trade_accepted", { events: result.events });
-        onStateChange();
       }
     } else {
       rejectTrade(game, aiPlayer.id);
-      onStateChange();
     }
+    onStateChange();
+    // Let the watchdog or triggerAIIfNeeded resume the proposer's turn
   }, AI_TRADE_DELAY_MS);
 }
 
-// AI attempts to propose a trade at the start of its turn
-// Returns true if a trade was proposed (caller should not roll yet)
+// Chain to the next AI player's turn if applicable
+function chainNextAI(
+  game: GameState,
+  emit: (event: string, data: unknown) => void,
+  onStateChange: () => void
+): void {
+  const next = game.players[game.currentPlayerIndex];
+  if (next && next.isAI && !next.bankrupt && game.phase === "playing" && !game.pendingTrade) {
+    scheduleAITurn(game, emit, onStateChange);
+  }
+}
+
 function tryAIProposeTrade(
   game: GameState,
   aiPlayerId: string,
   emit: (event: string, data: unknown) => void,
   onStateChange: () => void
 ): boolean {
-  // Only trade occasionally (30% chance per turn) to keep the game flowing
-  if (Math.random() > 0.30) return false;
+  if (Math.random() > 0.25) return false;
   if (game.pendingTrade || game.pendingAction) return false;
 
   const aiPlayer = game.players.find(p => p.id === aiPlayerId);
@@ -128,27 +154,25 @@ function tryAIProposeTrade(
   );
   if (activePlayers.length === 0) return false;
 
-  // Look for a trade that would complete a color group for the AI
   for (const color of Object.keys(COLOR_GROUPS)) {
     const group = COLOR_GROUPS[color];
     const aiOwned = group.filter(id => game.ownership[id]?.ownerId === aiPlayerId);
     if (aiOwned.length === 0 || aiOwned.length === group.length) continue;
 
     const missing = group.filter(id => game.ownership[id] && game.ownership[id].ownerId !== aiPlayerId);
-    if (missing.length !== 1) continue; // Only when one property away from completing a group
+    if (missing.length !== 1) continue;
 
     const targetSpaceId = missing[0];
-    const targetOwner = game.players.find(p => p.id === game.ownership[targetSpaceId]?.ownerId && !p.bankrupt);
+    const targetOwner = game.players.find(
+      p => p.id === game.ownership[targetSpaceId]?.ownerId && !p.bankrupt
+    );
     if (!targetOwner) continue;
 
-    // Find something to offer: a property the AI owns that isn't critical to another group
     const offerSpaceId = findOfferableProperty(game, aiPlayerId, color);
     if (offerSpaceId === null) continue;
 
     const targetSpace = BOARD_SPACES[targetSpaceId];
     const offerSpace = BOARD_SPACES[offerSpaceId];
-
-    // Make sure AI has enough money for any cash component
     const priceDiff = (targetSpace.price || 0) - (offerSpace.price || 0);
     const offerMoney = priceDiff > 0 ? Math.min(priceDiff, aiPlayer.money - 400) : 0;
     if (offerMoney < 0 || aiPlayer.money - offerMoney < 300) continue;
@@ -164,13 +188,31 @@ function tryAIProposeTrade(
     if (result.success) {
       onStateChange();
 
-      // If the target is also an AI, schedule their response immediately
       if (targetOwner.isAI) {
-        scheduleAITradeResponseAndContinue(game, aiPlayerId, emit, onStateChange);
-      } else {
-        // Human target — wait for them to respond, then continue turn with a timeout
-        scheduleAITradeTimeout(game, aiPlayerId, emit, onStateChange);
+        // AI-to-AI: target responds, then resume proposer's turn
+        setTimeout(() => {
+          if (!game.pendingTrade || game.pendingTrade.fromPlayerId !== aiPlayerId) {
+            aiTurnInProgress.delete(game.roomId);
+            return;
+          }
+          const shouldAccept = decideTradeAccept(game, targetOwner.id);
+          if (shouldAccept) {
+            const r = acceptTrade(game, targetOwner.id);
+            if (r.success) emit("trade_accepted", { events: r.events });
+          } else {
+            rejectTrade(game, targetOwner.id);
+          }
+          onStateChange();
+
+          // Resume the proposer's turn (no trade proposal this time)
+          aiTurnInProgress.delete(game.roomId);
+          setTimeout(() => {
+            scheduleAITurn(game, emit, onStateChange, false);
+          }, AI_ACTION_DELAY_MS);
+        }, AI_TRADE_DELAY_MS);
       }
+      // Human target: the socket reject_trade/accept_trade handlers will resume via triggerAIIfNeeded
+      // The inProgress lock will be released there too
       return true;
     }
   }
@@ -178,121 +220,6 @@ function tryAIProposeTrade(
   return false;
 }
 
-// After proposing to another AI, wait for their response then continue this AI's turn
-function scheduleAITradeResponseAndContinue(
-  game: GameState,
-  proposerAIId: string,
-  emit: (event: string, data: unknown) => void,
-  onStateChange: () => void
-): void {
-  const trade = game.pendingTrade;
-  if (!trade) return;
-
-  const targetAI = game.players.find(p => p.id === trade.toPlayerId && p.isAI);
-  if (!targetAI) return;
-
-  setTimeout(() => {
-    if (!game.pendingTrade) return; // Already resolved somehow
-
-    const shouldAccept = decideTradeAccept(game, targetAI.id);
-    if (shouldAccept) {
-      const result = acceptTrade(game, targetAI.id);
-      if (result.success) {
-        emit("trade_accepted", { events: result.events });
-        onStateChange();
-      }
-    } else {
-      rejectTrade(game, targetAI.id);
-      onStateChange();
-    }
-
-    // Continue the proposer AI's turn (roll dice)
-    setTimeout(() => {
-      const proposer = game.players[game.currentPlayerIndex];
-      if (proposer && proposer.id === proposerAIId && proposer.isAI && game.phase === "playing") {
-        scheduleAITurnRoll(game, proposer.id, emit, onStateChange);
-      }
-    }, AI_ACTION_DELAY_MS);
-  }, AI_TRADE_DELAY_MS);
-}
-
-// If the AI proposed to a human and they don't respond quickly, cancel and roll anyway
-function scheduleAITradeTimeout(
-  game: GameState,
-  aiPlayerId: string,
-  emit: (event: string, data: unknown) => void,
-  onStateChange: () => void
-): void {
-  const TIMEOUT_MS = 15000; // Give human 15 seconds to respond
-  setTimeout(() => {
-    if (game.pendingTrade?.fromPlayerId === aiPlayerId) {
-      // Human didn't respond — AI cancels and rolls
-      rejectTrade(game, aiPlayerId);
-      onStateChange();
-      const player = game.players.find(p => p.id === aiPlayerId);
-      if (player && !player.bankrupt && game.phase === "playing") {
-        const idx = game.players.indexOf(player);
-        if (game.currentPlayerIndex === idx) {
-          scheduleAITurnRoll(game, aiPlayerId, emit, onStateChange);
-        }
-      }
-    }
-  }, TIMEOUT_MS);
-}
-
-// Roll dice and continue the AI turn (used after trade resolution)
-function scheduleAITurnRoll(
-  game: GameState,
-  aiPlayerId: string,
-  emit: (event: string, data: unknown) => void,
-  onStateChange: () => void
-): void {
-  setTimeout(() => {
-    if (game.phase !== "playing" || game.pendingAction || game.pendingTrade) return;
-    const player = game.players.find(p => p.id === aiPlayerId);
-    if (!player || player.bankrupt) return;
-
-    const result = rollDice(game, aiPlayerId);
-    if (!result) return;
-
-    emit("dice_rolled", { dice: result.dice, events: result.events, playerId: aiPlayerId });
-    onStateChange();
-
-    if (game.pendingAction) {
-      setTimeout(() => {
-        if (game.phase !== "playing" || !game.pendingAction) return;
-        if (game.pendingAction.type === "buy_property") {
-          if (decidePropertyPurchase(game, aiPlayerId)) {
-            const buyResult = buyProperty(game, aiPlayerId);
-            emit("property_bought", { events: buyResult.events, playerId: aiPlayerId });
-          } else {
-            declineBuy(game, aiPlayerId);
-          }
-          onStateChange();
-        }
-        setTimeout(() => {
-          tryBuildHouses(game, aiPlayerId);
-          onStateChange();
-          const next = game.players[game.currentPlayerIndex];
-          if (next && next.isAI && !next.bankrupt && game.phase === "playing") {
-            scheduleAITurn(game, emit, onStateChange);
-          }
-        }, AI_ACTION_DELAY_MS);
-      }, AI_THINK_DELAY_MS);
-    } else {
-      setTimeout(() => {
-        tryBuildHouses(game, aiPlayerId);
-        onStateChange();
-        const next = game.players[game.currentPlayerIndex];
-        if (next && next.isAI && !next.bankrupt && game.phase === "playing") {
-          scheduleAITurn(game, emit, onStateChange);
-        }
-      }, AI_ACTION_DELAY_MS);
-    }
-  }, AI_THINK_DELAY_MS);
-}
-
-// Find a property the AI can offer that isn't critical to completing another group
 function findOfferableProperty(game: GameState, aiPlayerId: string, excludeColor: string): number | null {
   const player = game.players.find(p => p.id === aiPlayerId);
   if (!player) return null;
@@ -301,13 +228,11 @@ function findOfferableProperty(game: GameState, aiPlayerId: string, excludeColor
     const space = BOARD_SPACES[spaceId];
     if (!space.color || space.color === excludeColor) continue;
 
-    // Don't offer properties where we own all in the color group (monopoly)
     const group = COLOR_GROUPS[space.color];
     if (!group) continue;
     const aiOwnsAll = group.every(id => game.ownership[id]?.ownerId === aiPlayerId);
-    if (aiOwnsAll) continue; // Keep monopoly properties
+    if (aiOwnsAll) continue;
 
-    // Don't offer properties with houses/hotels
     const ownership = game.ownership[spaceId];
     if (ownership && (ownership.houses > 0 || ownership.hotel)) continue;
 
@@ -326,42 +251,33 @@ function decideTradeAccept(game: GameState, aiPlayerId: string): boolean {
   const receiveValue = calcPropertyValue(game, trade.offerMoney, trade.offerProperties, aiPlayerId);
   const giveValue = calcPropertyValue(game, trade.requestMoney, trade.requestProperties, aiPlayerId);
 
-  // Accept if receiving at least 85% of what we give away
   if (receiveValue < giveValue * 0.85) return false;
 
-  // Don't give away properties if it breaks a monopoly we have
   for (const spaceId of trade.requestProperties) {
     const space = BOARD_SPACES[spaceId];
     if (!space.color) continue;
     const group = COLOR_GROUPS[space.color];
     if (!group) continue;
     const aiOwnsAll = group.every(id => game.ownership[id]?.ownerId === aiPlayerId);
-    if (aiOwnsAll) return false; // Never break a monopoly
+    if (aiOwnsAll) return false;
   }
 
-  // Don't accept if we'd drop too low on cash
   if (aiPlayer.money - trade.requestMoney < 200) return false;
 
   return true;
 }
 
-function calcPropertyValue(
-  game: GameState,
-  money: number,
-  properties: number[],
-  forPlayerId: string
-): number {
+function calcPropertyValue(game: GameState, money: number, properties: number[], forPlayerId: string): number {
   let value = money;
   for (const spaceId of properties) {
     const space = BOARD_SPACES[spaceId];
     let propValue = space.price || 0;
 
-    // Bonus multiplier if receiving this property completes a group
     if (space.color) {
       const group = COLOR_GROUPS[space.color];
       if (group) {
         const alreadyOwned = group.filter(id => game.ownership[id]?.ownerId === forPlayerId).length;
-        if (alreadyOwned === group.length - 1) propValue *= 2.5; // Completing a group is very valuable
+        if (alreadyOwned === group.length - 1) propValue *= 2.5;
         else if (alreadyOwned > 0) propValue *= 1.3;
       }
     }
@@ -371,7 +287,6 @@ function calcPropertyValue(
       propValue += (ownership.houses * (space.houseCost || 0)) * 0.5;
       if (ownership.hotel) propValue += (space.hotelCost || 0) * 0.5;
     }
-
     value += propValue;
   }
   return value;
@@ -379,17 +294,14 @@ function calcPropertyValue(
 
 function decidePropertyPurchase(game: GameState, playerId: string): boolean {
   if (!game.pendingAction || game.pendingAction.spaceId === undefined) return false;
-
   const player = game.players.find(p => p.id === playerId);
   if (!player) return false;
 
   const { spaceId, amount } = game.pendingAction;
   if (amount === undefined) return false;
-
   if (player.money - amount < 200) return false;
 
   const space = BOARD_SPACES[spaceId];
-
   if (space.type === "railroad") return true;
   if (space.type === "utility") return true;
 
@@ -407,9 +319,7 @@ function decidePropertyPurchase(game: GameState, playerId: string): boolean {
 
 function tryBuildHouses(game: GameState, playerId: string): void {
   const player = game.players.find(p => p.id === playerId);
-  if (!player) return;
-
-  if (player.money < 400) return;
+  if (!player || player.money < 400) return;
 
   for (const spaceId of player.properties) {
     const space = BOARD_SPACES[spaceId];

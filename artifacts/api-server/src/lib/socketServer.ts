@@ -16,7 +16,7 @@ import {
   rejectTrade,
   type GameState,
 } from "./gameEngine.js";
-import { scheduleAITurn, scheduleAITradeResponse } from "./aiPlayer.js";
+import { scheduleAITurn, scheduleAITradeResponse, releaseAITurnLock } from "./aiPlayer.js";
 
 const games = new Map<string, GameState>();
 const playerRooms = new Map<string, string>();
@@ -39,9 +39,13 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
     if (game) io.to(roomId).emit("game_state", game);
   };
 
+  // Track when each room's AI turn was last triggered
+  const aiLastTriggered = new Map<string, number>();
+
   const triggerAIIfNeeded = (game: GameState, roomId: string) => {
     const current = game.players[game.currentPlayerIndex];
     if (current && current.isAI && !current.bankrupt && game.phase === "playing" && !game.pendingAction && !game.pendingTrade) {
+      aiLastTriggered.set(roomId, Date.now());
       scheduleAITurn(
         game,
         (event, data) => io.to(roomId).emit(event as string, data),
@@ -49,6 +53,22 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       );
     }
   };
+
+  // Watchdog: every 3s, rescue any AI player whose turn has stalled for >7s
+  setInterval(() => {
+    const now = Date.now();
+    for (const [roomId, game] of games) {
+      if (game.phase !== "playing" || game.pendingAction || game.pendingTrade) continue;
+      const current = game.players[game.currentPlayerIndex];
+      if (!current || !current.isAI || current.bankrupt) continue;
+      const lastTriggered = aiLastTriggered.get(roomId) || 0;
+      if (now - lastTriggered > 7000) {
+        console.log(`Watchdog rescuing stuck AI ${current.name} in room ${roomId}`);
+        releaseAITurnLock(roomId);
+        triggerAIIfNeeded(game, roomId);
+      }
+    }
+  }, 3000);
 
   io.on("connection", (socket) => {
     console.log(`Socket connected: ${socket.id}`);
@@ -212,7 +232,7 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       if (result.success) {
         broadcastState(roomId);
         io.to(roomId).emit("trade_accepted", { events: result.events });
-        // Resume AI turn if it was their turn when the trade resolved
+        releaseAITurnLock(roomId);
         triggerAIIfNeeded(game, roomId);
       }
     });
@@ -226,7 +246,7 @@ export function initSocketServer(httpServer: HttpServer): SocketServer {
       cb?.({ success: result.success, error: result.error });
       if (result.success) {
         broadcastState(roomId);
-        // Resume AI turn if the proposer was an AI and it's still their turn
+        releaseAITurnLock(roomId);
         triggerAIIfNeeded(game, roomId);
       }
     });
