@@ -1,7 +1,8 @@
 import { Space } from "./Space";
 import { useSocket } from "@/context/SocketContext";
 import { DiceBox } from "./DiceBox";
-import { Sparkles, History } from "lucide-react";
+import { BoardTokens } from "./BoardTokens";
+import { Sparkles } from "lucide-react";
 
 export function Board() {
   const { gameState } = useSocket();
@@ -16,6 +17,11 @@ export function Board() {
         {spaces.map(id => (
           <Space key={id} spaceId={id} />
         ))}
+
+        {/* Tokens rendered as a single overlay so they can animate smoothly */}
+        <div className="col-start-1 col-span-13 row-start-1 row-span-13 absolute inset-0 pointer-events-none">
+          <BoardTokens />
+        </div>
         
         {/* Center Logo and Info Area */}
         <div className="col-start-3 col-span-9 row-start-3 row-span-9 flex flex-col items-center justify-center p-8 bg-transparent text-emerald-900 pointer-events-none">

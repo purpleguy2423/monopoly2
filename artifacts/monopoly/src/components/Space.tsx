@@ -1,6 +1,5 @@
 import { BOARD_SPACES, COLOR_HEX, type BoardSpace } from "@/lib/monopoly-data";
 import { useSocket } from "@/context/SocketContext";
-import { PlayerToken } from "./PlayerToken";
 import { cn } from "@/lib/utils";
 
 // Helper to determine CSS Grid position on a 13x13 grid
@@ -30,8 +29,6 @@ export function Space({ spaceId }: { spaceId: number }) {
   const { gameState } = useSocket();
   const space = BOARD_SPACES[spaceId];
   const ownership = gameState?.ownership[spaceId];
-  
-  const playersOnSpace = gameState?.players.filter(p => p.position === spaceId && !p.bankrupt) || [];
 
   const gridStyle = getGridPosition(spaceId);
   const orientation = getOrientation(spaceId);
@@ -97,16 +94,6 @@ export function Space({ spaceId }: { spaceId: number }) {
         />
       )}
 
-      {/* Player Tokens Container */}
-      {playersOnSpace.length > 0 && (
-        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-20">
-          <div className="relative w-0 h-0">
-            {playersOnSpace.map((p, i) => (
-              <PlayerToken key={p.id} player={p} index={i} totalOnSpace={playersOnSpace.length} />
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
