@@ -19,7 +19,7 @@ export function Board() {
         ))}
 
         {/* Tokens rendered as a single overlay so they can animate smoothly */}
-        <div className="col-start-1 col-span-13 row-start-1 row-span-13 absolute inset-0 pointer-events-none">
+        <div className="absolute inset-2 sm:inset-4 pointer-events-none">
           <BoardTokens />
         </div>
         
