@@ -76,7 +76,7 @@ export function createGame(roomId: string): GameState {
     winner: null,
     chanceIndex: 0,
     communityChestIndex: 0,
-    freeParkingPool: 0,
+    freeParkingPool: 500,
     pendingAction: null,
     pendingTrade: null,
   };
@@ -143,6 +143,10 @@ export function rollDice(game: GameState, playerId: string): {
   dice: [number, number];
   events: string[];
 } | null {
+  // Defensively clear any stale card_drawn action — it should never block rolling
+  if (game.pendingAction?.type === "card_drawn") {
+    game.pendingAction = null;
+  }
   if (game.phase !== "playing" || game.pendingAction) return null;
   const current = game.players[game.currentPlayerIndex];
   if (current.id !== playerId || current.bankrupt) return null;
@@ -317,7 +321,9 @@ function drawCard(game: GameState, player: Player, deck: "chance" | "community_c
       player.position = card.target;
       const targetSpace = BOARD_SPACES[card.target];
       handleLanding(game, player, targetSpace, events);
-      return;
+      // If handleLanding set a buy_property action keep it, otherwise fall through to clear pendingAction
+      if (game.pendingAction?.type === "buy_property") return;
+      break;
     case "collect":
       player.money += card.amount;
       events.push(`${player.name} collected $${card.amount}.`);
