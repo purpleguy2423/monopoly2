@@ -12,7 +12,7 @@ export function CardDrawnModal() {
 
   useEffect(() => {
     if (!card) return;
-    const key = `${card.playerName}|${card.cardText}`;
+    const key = `${card.playerName}|${card.seq}`;
     if (key !== lastCardRef.current) {
       lastCardRef.current = key;
       setVisible(true);

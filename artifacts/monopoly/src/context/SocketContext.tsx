@@ -46,6 +46,7 @@ export interface DrawnCard {
   playerColor: string;
   cardText: string;
   isChance: boolean;
+  seq: number;
 }
 
 export interface GameState {

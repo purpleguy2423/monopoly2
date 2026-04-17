@@ -34,6 +34,7 @@ export interface DrawnCard {
   playerColor: string;
   cardText: string;
   isChance: boolean;
+  seq: number;
 }
 
 export interface GameState {
@@ -320,6 +321,7 @@ function drawCard(game: GameState, player: Player, deck: "chance" | "community_c
     playerColor: player.color,
     cardText: card.text,
     isChance: deck === "chance",
+    seq: (game.lastDrawnCard?.seq ?? 0) + 1,
   };
 
   switch (card.action) {

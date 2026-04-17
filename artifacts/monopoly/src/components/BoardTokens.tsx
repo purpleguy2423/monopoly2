@@ -64,7 +64,7 @@ function SingleToken({ player, offsetAngle, offsetRadius, drawnCard }: TokenProp
     const newPos = player.position;
 
     // Check if a card was NEWLY drawn for this specific player
-    const cardKey = drawnCard ? `${drawnCard.playerName}|${drawnCard.cardText}` : null;
+    const cardKey = drawnCard ? `${drawnCard.playerName}|${drawnCard.seq}` : null;
     const isNewCardForMe =
       cardKey !== null &&
       cardKey !== lastUsedCardKeyRef.current &&
