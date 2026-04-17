@@ -1,8 +1,10 @@
 import { useState, useEffect, useRef } from "react";
 import { motion } from "framer-motion";
-import { useSocket, type Player } from "@/context/SocketContext";
+import { useSocket, type Player, type DrawnCard } from "@/context/SocketContext";
 
-// Map each board space to its center as a percentage of the board
+const CHANCE_SPACES = new Set([7, 22, 36]);
+const COMMUNITY_CHEST_SPACES = new Set([2, 17, 33]);
+
 function getSpaceCenter(spaceId: number): { x: number; y: number } {
   let colStart: number, colSpan: number, rowStart: number, rowSpan: number;
 
@@ -21,7 +23,6 @@ function getSpaceCenter(spaceId: number): { x: number; y: number } {
   };
 }
 
-// Returns the path of spaces to step through (max 12 for a dice roll, else jump directly)
 function stepsForMove(from: number, to: number): number[] {
   if (from === to) return [];
   const path: number[] = [];
@@ -30,33 +31,82 @@ function stepsForMove(from: number, to: number): number[] {
     cur = (cur + 1) % 40;
     path.push(cur);
   }
-  // If we looped too far it's a jump (e.g. Go to Jail), skip stepping
   return path[path.length - 1] === to ? path : [to];
+}
+
+// Find the first chance or community chest space going forward from `from`
+function findCardSpace(from: number, isChance: boolean): number | null {
+  const spaces = isChance ? CHANCE_SPACES : COMMUNITY_CHEST_SPACES;
+  let cur = from;
+  for (let i = 0; i < 40; i++) {
+    cur = (cur + 1) % 40;
+    if (spaces.has(cur)) return cur;
+  }
+  return null;
 }
 
 interface TokenProps {
   player: Player;
   offsetAngle: number;
   offsetRadius: number;
+  drawnCard: DrawnCard | null;
 }
 
-function SingleToken({ player, offsetAngle, offsetRadius }: TokenProps) {
+function SingleToken({ player, offsetAngle, offsetRadius, drawnCard }: TokenProps) {
   const displayPosRef = useRef(player.position);
   const [displayPos, setDisplayPos] = useState(player.position);
+  const lastUsedCardKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (player.position === displayPosRef.current) return;
 
-    const steps = stepsForMove(displayPosRef.current, player.position);
+    const prevPos = displayPosRef.current;
+    const newPos = player.position;
+
+    // Check if a card was NEWLY drawn for this specific player
+    const cardKey = drawnCard ? `${drawnCard.playerName}|${drawnCard.cardText}` : null;
+    const isNewCardForMe =
+      cardKey !== null &&
+      cardKey !== lastUsedCardKeyRef.current &&
+      drawnCard?.playerName === player.name;
+
+    let animSteps: number[];
+    let pauseAtCard = false;
+
+    if (isNewCardForMe && drawnCard) {
+      lastUsedCardKeyRef.current = cardKey;
+
+      // Find the card space between prevPos and final position
+      const cardSpace = findCardSpace(prevPos, drawnCard.isChance);
+
+      if (cardSpace !== null && cardSpace !== newPos) {
+        // Phase 1: step to the card space
+        animSteps = stepsForMove(prevPos, cardSpace);
+        pauseAtCard = true;
+      } else {
+        animSteps = stepsForMove(prevPos, newPos);
+      }
+    } else {
+      animSteps = stepsForMove(prevPos, newPos);
+    }
+
     let i = 0;
+    let hasPaused = false;
     let timeout: ReturnType<typeof setTimeout>;
 
     function tick() {
-      displayPosRef.current = steps[i];
-      setDisplayPos(steps[i]);
-      i++;
-      if (i < steps.length) {
+      if (i < animSteps.length) {
+        displayPosRef.current = animSteps[i];
+        setDisplayPos(animSteps[i]);
+        i++;
         timeout = setTimeout(tick, 130);
+      } else if (pauseAtCard && !hasPaused) {
+        // Arrived at card space — pause so the card popup can be seen, then jump
+        hasPaused = true;
+        timeout = setTimeout(() => {
+          displayPosRef.current = newPos;
+          setDisplayPos(newPos);
+        }, 1200);
       }
     }
 
@@ -91,11 +141,11 @@ export function BoardTokens() {
   if (!gameState) return null;
 
   const activePlayers = gameState.players.filter(p => !p.bankrupt);
+  const drawnCard = gameState.lastDrawnCard ?? null;
 
   return (
     <div className="absolute inset-0 pointer-events-none z-20">
       {activePlayers.map((player, idx) => {
-        // Give each player a fixed radial offset so tokens on the same space fan out
         const totalPlayers = activePlayers.length;
         const offsetAngle = totalPlayers > 1 ? (idx / totalPlayers) * Math.PI * 2 : 0;
         const offsetRadius = totalPlayers > 1 ? 3.8 : 0;
@@ -106,6 +156,7 @@ export function BoardTokens() {
             player={player}
             offsetAngle={offsetAngle}
             offsetRadius={offsetRadius}
+            drawnCard={drawnCard}
           />
         );
       })}
