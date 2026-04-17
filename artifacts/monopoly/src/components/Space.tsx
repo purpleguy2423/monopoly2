@@ -30,8 +30,6 @@ export function Space({ spaceId }: { spaceId: number }) {
   const space = BOARD_SPACES[spaceId];
   const ownership = gameState?.ownership[spaceId];
 
-  // Which active (non-bankrupt) players are standing on this space?
-  const playersHere = gameState?.players.filter(p => !p.bankrupt && p.position === spaceId) ?? [];
 
   const gridStyle = getGridPosition(spaceId);
   const orientation = getOrientation(spaceId);
@@ -96,18 +94,6 @@ export function Space({ spaceId }: { spaceId: number }) {
           style={{ borderColor: gameState.players.find(p => p.id === ownership.ownerId)?.color || 'transparent' }}
         />
       )}
-
-      {/* Player-here highlight: glowing inset ring in each player's color */}
-      {playersHere.map((p, i) => (
-        <div
-          key={p.id}
-          className="absolute inset-0 pointer-events-none animate-pulse"
-          style={{
-            boxShadow: `inset 0 0 0 ${3 + i * 3}px ${p.color}`,
-            zIndex: 10 + i,
-          }}
-        />
-      ))}
 
     </div>
   );

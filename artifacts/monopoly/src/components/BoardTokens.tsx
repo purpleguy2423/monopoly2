@@ -148,7 +148,7 @@ export function BoardTokens() {
       {activePlayers.map((player, idx) => {
         const totalPlayers = activePlayers.length;
         const offsetAngle = totalPlayers > 1 ? (idx / totalPlayers) * Math.PI * 2 : 0;
-        const offsetRadius = totalPlayers > 1 ? 3.8 : 0;
+        const offsetRadius = totalPlayers > 1 ? 1.8 : 0;
 
         return (
           <SingleToken
