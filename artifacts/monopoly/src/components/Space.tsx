@@ -14,12 +14,18 @@ function getGridPosition(index: number) {
   return {};
 }
 
+// For left/right edge cells the parent is landscape (2u × 1u).
+// We give the inner div swapped dimensions (1u × 2u = 50%w × 200%h) so that
+// after a 90° rotation the visual fills exactly 2u × 1u — no overflow, no clip.
+// flex-col-reverse puts the color strip at the pre-rotation BOTTOM, which
+// rotates onto the INTERIOR (board-center) side.
 function getOrientation(index: number) {
-  if (index === 0 || index === 10 || index === 20 || index === 30) return "rotate-0 p-2 text-center";
-  if (index > 0  && index < 10)  return "flex-col rotate-0";
-  if (index > 10 && index < 20)  return "flex-row-reverse rotate-90 origin-center";
-  if (index > 20 && index < 30)  return "flex-col-reverse rotate-180";
-  if (index > 30 && index < 40)  return "flex-row -rotate-90 origin-center";
+  if (index === 0 || index === 10 || index === 20 || index === 30)
+    return "rotate-0 p-2 text-center";                          // corners
+  if (index > 0  && index < 10)  return "flex-col rotate-0";   // bottom edge
+  if (index > 10 && index < 20)  return "flex-col-reverse rotate-90  origin-center"; // left edge
+  if (index > 20 && index < 30)  return "flex-col-reverse rotate-180";              // top edge
+  if (index > 30 && index < 40)  return "flex-col-reverse -rotate-90 origin-center"; // right edge
   return "";
 }
 
@@ -31,41 +37,42 @@ export function Space({ spaceId }: { spaceId: number }) {
   const gridStyle = getGridPosition(spaceId);
   const orientation = getOrientation(spaceId);
 
-  const isCorner = spaceId % 10 === 0;
-  const isRotatedEdge =
-    (spaceId >= 11 && spaceId <= 19) || (spaceId >= 31 && spaceId <= 39);
+  const isCorner      = spaceId % 10 === 0;
+  const isRotatedEdge = (spaceId >= 11 && spaceId <= 19) || (spaceId >= 31 && spaceId <= 39);
   const hasColorStrip = space.type === "property" && space.color;
 
+  // Base classes for the inner layout div
   const innerClasses = cn(
-    "w-full h-full flex items-center justify-between text-[10px] sm:text-xs font-semibold uppercase relative",
+    "flex items-center justify-between text-[10px] sm:text-xs font-semibold uppercase relative",
     orientation
   );
+
+  // For rotated edges: 50% × 200% so the element fits exactly after 90° rotation.
+  // For normal edges / corners: fill parent.
+  const innerStyle: React.CSSProperties = isRotatedEdge
+    ? { width: "50%", height: "200%" }
+    : isCorner
+    ? {}
+    : { width: "100%", height: "100%" };
 
   return (
     <div
       className={cn(
         "bg-[var(--color-space-bg)] border border-black/20 flex relative",
-        // clip-path clips in visual/post-transform space — correct for rotated children.
-        // overflow-hidden clips in layout/pre-transform space — wrong for rotate-90.
-        isRotatedEdge ? "[clip-path:inset(0)]" : "overflow-hidden",
-        isCorner
-          ? "items-center justify-center text-center"
-          : "items-center justify-center"
+        // clip-path clips in post-transform (visual) space — correct for rotated children.
+        // overflow-hidden clips in pre-transform layout space — wrong for rotate-90.
+        isRotatedEdge ? "[clip-path:inset(0)] items-center justify-center" : "overflow-hidden",
+        isCorner && "items-center justify-center text-center"
       )}
       style={gridStyle}
     >
-      <div
-        className={innerClasses}
-        style={!isCorner ? { width: "100%", height: "100%" } : {}}
-      >
+      <div className={innerClasses} style={innerStyle}>
+
         {/* Color Strip for Properties */}
         {hasColorStrip && (
           <div
             className="w-full shrink-0 border-b-2 border-black/20"
-            style={{
-              backgroundColor: COLOR_HEX[space.color!],
-              height: "25%",
-            }}
+            style={{ backgroundColor: COLOR_HEX[space.color!], height: "25%" }}
           />
         )}
 
@@ -75,15 +82,14 @@ export function Space({ spaceId }: { spaceId: number }) {
             <span className="text-sm md:text-xl font-bold">{space.name}</span>
           ) : (
             <>
-              <span className="line-clamp-2">{space.name}</span>
+              <span className="line-clamp-3">{space.name}</span>
               {space.price && (
-                <span className="mt-1 font-bold text-black/60">
-                  ${space.price}
-                </span>
+                <span className="mt-1 font-bold text-black/60">${space.price}</span>
               )}
             </>
           )}
         </div>
+
       </div>
 
       {/* Houses / Hotel Indicator */}
@@ -101,8 +107,8 @@ export function Space({ spaceId }: { spaceId: number }) {
           className="absolute inset-0 border-4 pointer-events-none z-0 opacity-50"
           style={{
             borderColor:
-              gameState.players.find((p) => p.id === ownership.ownerId)
-                ?.color || "transparent",
+              gameState.players.find((p) => p.id === ownership.ownerId)?.color ||
+              "transparent",
           }}
         />
       )}
