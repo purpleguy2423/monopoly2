@@ -41,6 +41,13 @@ export interface TradeOffer {
   requestProperties: number[];
 }
 
+export interface DrawnCard {
+  playerName: string;
+  playerColor: string;
+  cardText: string;
+  isChance: boolean;
+}
+
 export interface GameState {
   roomId: string;
   players: Player[];
@@ -52,6 +59,7 @@ export interface GameState {
   winner: string | null;
   pendingAction: PendingAction | null;
   pendingTrade: TradeOffer | null;
+  lastDrawnCard: DrawnCard | null;
 }
 
 interface SocketContextType {

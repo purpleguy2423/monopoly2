@@ -2,6 +2,7 @@ import { Space } from "./Space";
 import { useSocket } from "@/context/SocketContext";
 import { DiceBox } from "./DiceBox";
 import { BoardTokens } from "./BoardTokens";
+import { CardDrawnModal } from "./CardDrawnModal";
 import { Sparkles } from "lucide-react";
 
 export function Board() {
@@ -21,6 +22,11 @@ export function Board() {
         {/* Tokens rendered as a single overlay so they can animate smoothly */}
         <div className="absolute inset-2 sm:inset-4 pointer-events-none">
           <BoardTokens />
+        </div>
+
+        {/* Card drawn popup overlay */}
+        <div className="absolute inset-0 pointer-events-none">
+          <CardDrawnModal />
         </div>
         
         {/* Center Logo and Info Area */}

@@ -29,6 +29,13 @@ export interface PropertyOwnership {
   mortgaged: boolean;
 }
 
+export interface DrawnCard {
+  playerName: string;
+  playerColor: string;
+  cardText: string;
+  isChance: boolean;
+}
+
 export interface GameState {
   roomId: string;
   players: Player[];
@@ -43,6 +50,7 @@ export interface GameState {
   freeParkingPool: number;
   pendingAction: PendingAction | null;
   pendingTrade: TradeOffer | null;
+  lastDrawnCard: DrawnCard | null;
 }
 
 export interface PendingAction {
@@ -79,6 +87,7 @@ export function createGame(roomId: string): GameState {
     freeParkingPool: 500,
     pendingAction: null,
     pendingTrade: null,
+    lastDrawnCard: null,
   };
 }
 
@@ -306,6 +315,12 @@ function drawCard(game: GameState, player: Player, deck: "chance" | "community_c
 
   events.push(`${player.name} drew: "${card.text}"`);
   game.pendingAction = { type: "card_drawn", cardText: card.text };
+  game.lastDrawnCard = {
+    playerName: player.name,
+    playerColor: player.color,
+    cardText: card.text,
+    isChance: deck === "chance",
+  };
 
   switch (card.action) {
     case "advance_to_go":
