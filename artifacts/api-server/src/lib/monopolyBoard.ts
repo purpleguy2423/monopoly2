@@ -83,7 +83,7 @@ export const COMMUNITY_CHEST_CARDS = [
   { id: 2, text: "Bank error in your favor. Collect $200.", action: "collect", amount: 200 },
   { id: 3, text: "Doctor's fees. Pay $50.", action: "pay", amount: 50 },
   { id: 4, text: "From sale of stock you get $50.", action: "collect", amount: 50 },
-  { id: 5, text: "Go to Jail. Do not pass GO.", action: "go_to_jail" },
+  { id: 5, text: "You have won second prize in a beauty contest. Collect $10.", action: "collect", amount: 10 },
   { id: 6, text: "Grand Opera Night. Collect $50 from each player.", action: "collect_each", amount: 50 },
   { id: 7, text: "Holiday Fund matures. Receive $100.", action: "collect", amount: 100 },
   { id: 8, text: "Income tax refund. Collect $20.", action: "collect", amount: 20 },
