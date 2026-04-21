@@ -351,22 +351,38 @@ function tryAIProposeTrade(
     const targetOwner = game.players.find(p => p.id === targetOwnerId)!;
     const targetSpace = BOARD_SPACES[targetSpaceId];
 
-    const offerSpaceId = findOfferableProperty(game, aiPlayerId, color);
+    // Pick a property that's actually USEFUL to the recipient (or skip prop offer)
+    const offerSpaceId = findOfferableProperty(game, aiPlayerId, color, targetOwner.id);
 
-    // Compute a generous cash sweetener — AI is willing to overpay for a monopoly
-    const targetPrice = targetSpace.price || 0;
-    const offerSpace = offerSpaceId !== null ? BOARD_SPACES[offerSpaceId] : null;
-    const offerPrice = offerSpace?.price || 0;
+    // Value the target from the RECIPIENT's perspective: it completes our monopoly,
+    // so to them it's worth the full price PLUS a premium for what they're enabling.
+    const targetValueToRecipient = (targetSpace.price || 0) * 1.6;
 
-    // We're paying for monopoly potential — value the target at 1.5x
-    const desiredOfferValue = targetPrice * 1.5;
-    let offerMoney = Math.max(0, Math.round(desiredOfferValue - offerPrice));
-    // Cap so we keep a healthy reserve
+    // Value the offered property from the RECIPIENT's perspective — a lone property
+    // they can't use is worth roughly its sticker price, less if the group is "dead".
+    let offerValueToRecipient = 0;
+    if (offerSpaceId !== null) {
+      const offerSpace = BOARD_SPACES[offerSpaceId];
+      offerValueToRecipient = calcPropertyValue(game, 0, [offerSpaceId], targetOwner.id);
+      // If the recipient owns nothing else in that color, the property is isolated —
+      // its real value to them is below sticker. calcPropertyValue already handles
+      // monopoly-completion bonuses, so trust it. But if it returns < sticker, that's fine.
+      if (!offerSpace.color || COLOR_GROUPS[offerSpace.color]?.every(
+        id => id === offerSpaceId || game.ownership[id]?.ownerId !== targetOwner.id
+      )) {
+        // Fully isolated for the recipient — discount it heavily
+        offerValueToRecipient = (offerSpace.price || 0) * 0.7;
+      }
+    }
+
+    // Cash needed to make this fair from the recipient's POV
+    let offerMoney = Math.max(0, Math.round(targetValueToRecipient - offerValueToRecipient));
     const maxAffordable = Math.max(0, aiPlayer.money - 300);
     offerMoney = Math.min(offerMoney, maxAffordable);
 
-    // If offering a property AND cash, ensure the deal is meaningful
-    if (offerSpaceId === null && offerMoney < targetPrice) continue;
+    // If we can't afford a fair offer, skip rather than make a bad one
+    const totalOfferValue = offerMoney + offerValueToRecipient;
+    if (totalOfferValue < targetValueToRecipient * 0.9) continue;
     if (aiPlayer.money - offerMoney < 200) continue;
 
     const result = proposeTrade(game, aiPlayerId, {
@@ -411,12 +427,14 @@ function tryAIProposeTrade(
 function findOfferableProperty(
   game: GameState,
   aiPlayerId: string,
-  excludeColor: string
+  excludeColor: string,
+  recipientId?: string
 ): number | null {
   const player = game.players.find(p => p.id === aiPlayerId);
   if (!player) return null;
 
-  // Prefer offering low-value properties that don't help our own monopolies
+  // Score candidates: prefer properties USEFUL to the recipient (they own others
+  // in the same group), and avoid breaking our own monopolies.
   const candidates: Array<{ id: number; score: number }> = [];
 
   for (const spaceId of player.properties) {
@@ -426,22 +444,39 @@ function findOfferableProperty(
     const group = COLOR_GROUPS[space.color];
     if (!group) continue;
 
-    // Don't break up our own monopoly
     const ownsAll = group.every(id => game.ownership[id]?.ownerId === aiPlayerId);
     if (ownsAll) continue;
 
     const ownership = game.ownership[spaceId];
     if (ownership && (ownership.houses > 0 || ownership.hotel)) continue;
 
-    // Score: low priority + low price = good to offload
+    let usefulnessBonus = 0;
+    if (recipientId) {
+      const recipientOwnsInGroup = group.filter(
+        id => id !== spaceId && game.ownership[id]?.ownerId === recipientId
+      ).length;
+      // Recipient is one short of monopoly — extremely useful to them
+      if (recipientOwnsInGroup === group.length - 1) usefulnessBonus = -10000;
+      else if (recipientOwnsInGroup > 0) usefulnessBonus = -5000;
+    }
+
     const priority = COLOR_PRIORITY[space.color] || 1.0;
-    const score = priority * 1000 + (space.price || 0);
+    const score = usefulnessBonus + priority * 1000 + (space.price || 0);
     candidates.push({ id: spaceId, score });
   }
 
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => a.score - b.score);
-  return candidates[0].id;
+
+  // Only return a property offer if it's actually useful to recipient OR is cheap.
+  // Otherwise return null so we offer cash-only — better than offering junk.
+  const best = candidates[0];
+  if (recipientId && best.score >= 0) {
+    // Best candidate isn't useful to recipient — only offer if it's cheap filler
+    const bestSpace = BOARD_SPACES[best.id];
+    if ((bestSpace.price || 0) > 100) return null;
+  }
+  return best.id;
 }
 
 // ------------------------------------------------------------------
