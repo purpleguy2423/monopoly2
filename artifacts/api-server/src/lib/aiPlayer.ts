@@ -14,10 +14,21 @@ const AI_THINK_DELAY_MS = 1200;
 const AI_ACTION_DELAY_MS = 800;
 const AI_TRADE_DELAY_MS = 1500;
 
-// Tracks which rooms have an AI turn actively scheduled to prevent double-scheduling
-const aiTurnInProgress = new Map<string, string>(); // roomId -> playerId
+// Strategic property weights — orange/red/yellow have the best ROI in Monopoly,
+// dark blue is the highest rent. Light blue and brown are cheap completers.
+const COLOR_PRIORITY: Record<string, number> = {
+  orange: 1.6,
+  red: 1.5,
+  yellow: 1.4,
+  darkblue: 1.45,
+  green: 1.2,
+  pink: 1.25,
+  lightblue: 1.15,
+  brown: 1.1,
+};
 
-// Call this from socketServer when a human action resolves an AI's pending trade
+const aiTurnInProgress = new Map<string, string>();
+
 export function releaseAITurnLock(roomId: string): void {
   aiTurnInProgress.delete(roomId);
 }
@@ -31,13 +42,11 @@ export function scheduleAITurn(
   const current = game.players[game.currentPlayerIndex];
   if (!current || !current.isAI || current.bankrupt || game.phase !== "playing") return;
 
-  // Prevent double-scheduling the same player in the same room
   const inProgress = aiTurnInProgress.get(game.roomId);
   if (inProgress === current.id) return;
   aiTurnInProgress.set(game.roomId, current.id);
 
   setTimeout(() => {
-    // Re-validate state hasn't changed while we waited
     if (game.phase !== "playing" || game.pendingAction) {
       aiTurnInProgress.delete(game.roomId);
       return;
@@ -48,16 +57,11 @@ export function scheduleAITurn(
       return;
     }
 
-    // Try to propose a trade (only if allowed and no trade active)
     if (canProposeTrade && !game.pendingTrade) {
       const tradeMade = tryAIProposeTrade(game, player.id, emit, onStateChange);
-      if (tradeMade) {
-        // Don't clear inProgress yet — trade resolution will clear it and resume
-        return;
-      }
+      if (tradeMade) return;
     }
 
-    // Roll dice
     aiTurnInProgress.delete(game.roomId);
     const result = rollDice(game, player.id);
     if (!result) return;
@@ -81,14 +85,14 @@ export function scheduleAITurn(
         }
 
         setTimeout(() => {
-          tryBuildHouses(game, player.id);
+          tryBuildHouses(game, player.id, emit);
           onStateChange();
           chainNextAI(game, emit, onStateChange);
         }, AI_ACTION_DELAY_MS);
       }, AI_THINK_DELAY_MS);
     } else {
       setTimeout(() => {
-        tryBuildHouses(game, player.id);
+        tryBuildHouses(game, player.id, emit);
         onStateChange();
         chainNextAI(game, emit, onStateChange);
       }, AI_ACTION_DELAY_MS);
@@ -96,7 +100,6 @@ export function scheduleAITurn(
   }, AI_THINK_DELAY_MS);
 }
 
-// Called when a trade offer targets an AI player — evaluates and auto-responds
 export function scheduleAITradeResponse(
   game: GameState,
   emit: (event: string, data: unknown) => void,
@@ -114,18 +117,14 @@ export function scheduleAITradeResponse(
     const shouldAccept = decideTradeAccept(game, aiPlayer.id);
     if (shouldAccept) {
       const result = acceptTrade(game, aiPlayer.id);
-      if (result.success) {
-        emit("trade_accepted", { events: result.events });
-      }
+      if (result.success) emit("trade_accepted", { events: result.events });
     } else {
       rejectTrade(game, aiPlayer.id);
     }
     onStateChange();
-    // Let the watchdog or triggerAIIfNeeded resume the proposer's turn
   }, AI_TRADE_DELAY_MS);
 }
 
-// Chain to the next AI player's turn if applicable
 function chainNextAI(
   game: GameState,
   emit: (event: string, data: unknown) => void,
@@ -137,92 +136,288 @@ function chainNextAI(
   }
 }
 
+// ------------------------------------------------------------------
+// PROPERTY PURCHASE — aggressive, prioritises monopolies
+// ------------------------------------------------------------------
+function decidePropertyPurchase(game: GameState, playerId: string): boolean {
+  if (!game.pendingAction || game.pendingAction.spaceId === undefined) return false;
+  const player = game.players.find(p => p.id === playerId);
+  if (!player) return false;
+
+  const { spaceId, amount } = game.pendingAction;
+  if (amount === undefined) return false;
+
+  // Cash reserve scales with game progress: keep less in early game, more late game
+  const totalProps = Object.keys(game.ownership).length;
+  const earlyGame = totalProps < 12;
+  const minReserve = earlyGame ? 80 : player.money > 1500 ? 250 : 150;
+  if (player.money - amount < minReserve) return false;
+
+  const space = BOARD_SPACES[spaceId];
+
+  // Railroads — value increases with how many we already own
+  if (space.type === "railroad") {
+    const owned = countOwnedByType(game, playerId, "railroad");
+    // Always buy 1st & 2nd; buy 3rd/4th if reasonable cash
+    if (owned >= 1) return true;
+    return player.money - amount >= minReserve;
+  }
+
+  // Utilities — only worth grabbing if it completes the pair or cheap
+  if (space.type === "utility") {
+    const owned = countOwnedByType(game, playerId, "utility");
+    if (owned >= 1) return true;
+    return amount <= 150 && player.money > 400;
+  }
+
+  if (space.color) {
+    const group = COLOR_GROUPS[space.color];
+    const ownedInGroup = group.filter(id => game.ownership[id]?.ownerId === playerId).length;
+    const blockedByOpponent = group.some(
+      id => game.ownership[id] && game.ownership[id].ownerId !== playerId
+    );
+
+    // Completes a monopoly — buy at almost any cost
+    if (ownedInGroup === group.length - 1) {
+      return player.money - amount >= 50;
+    }
+
+    // Already own 1+ in the group — strong buy
+    if (ownedInGroup > 0) return true;
+
+    // Opponent already started this group and blocks our monopoly potential
+    if (blockedByOpponent && group.length === 2) return false; // 2-prop groups are useless if blocked
+
+    // Fresh property: weigh by color priority
+    const priority = COLOR_PRIORITY[space.color] || 1.0;
+    const affordabilityScore = player.money / Math.max(amount, 1);
+
+    // Premium properties (orange/red/dark blue) — buy if we can afford
+    if (priority >= 1.4 && affordabilityScore >= 1.8) return true;
+    // Mid properties — need a bit more buffer
+    if (priority >= 1.2 && affordabilityScore >= 2.5) return true;
+    // Cheap completers — easy buy
+    if (amount <= 120) return true;
+    // Default: buy if we have plenty of cash
+    return affordabilityScore >= 3.5;
+  }
+
+  return false;
+}
+
+function countOwnedByType(game: GameState, playerId: string, type: string): number {
+  const player = game.players.find(p => p.id === playerId);
+  if (!player) return 0;
+  return player.properties.filter(id => BOARD_SPACES[id].type === type).length;
+}
+
+// ------------------------------------------------------------------
+// HOUSE BUILDING — build multiple houses per turn, prioritise 3-house sweet spot
+// ------------------------------------------------------------------
+function tryBuildHouses(
+  game: GameState,
+  playerId: string,
+  emit: (event: string, data: unknown) => void
+): void {
+  const player = game.players.find(p => p.id === playerId);
+  if (!player) return;
+
+  // Find all monopolies the player owns, sorted by build priority
+  const monopolies = findOwnedMonopolies(game, playerId);
+  if (monopolies.length === 0) return;
+
+  // Loop: keep building while we can afford it and have room
+  let safetyCounter = 20;
+  while (safetyCounter-- > 0) {
+    const target = pickBestBuildTarget(game, playerId, monopolies);
+    if (!target) break;
+
+    const space = BOARD_SPACES[target];
+    const ownership = game.ownership[target];
+    if (!space.houseCost || !ownership) break;
+
+    // Cash reserve: more conservative for hotels
+    const cost = ownership.houses >= 4 ? (space.hotelCost || 200) : space.houseCost;
+    const minReserve = ownership.houses >= 4 ? 250 : 150;
+    if (player.money - cost < minReserve) break;
+
+    const result = buildHouse(game, playerId, target);
+    if (!result.success) break;
+    if (result.events.length) {
+      emit("house_built", { events: result.events, playerId });
+    }
+  }
+}
+
+function findOwnedMonopolies(game: GameState, playerId: string): string[] {
+  const monopolies: string[] = [];
+  for (const color of Object.keys(COLOR_GROUPS)) {
+    const group = COLOR_GROUPS[color];
+    if (group.every(id => game.ownership[id]?.ownerId === playerId)) {
+      monopolies.push(color);
+    }
+  }
+  // Sort by ROI priority — highest priority first
+  monopolies.sort((a, b) => (COLOR_PRIORITY[b] || 1) - (COLOR_PRIORITY[a] || 1));
+  return monopolies;
+}
+
+function pickBestBuildTarget(
+  game: GameState,
+  playerId: string,
+  monopolies: string[]
+): number | null {
+  // Phase 1: bring every monopoly up to 3 houses (the best ROI level)
+  for (const color of monopolies) {
+    const group = COLOR_GROUPS[color];
+    // Even-build rule: build on the property with the fewest houses in the group
+    const candidates = group
+      .filter(id => {
+        const o = game.ownership[id];
+        return o && !o.hotel && o.houses < 3;
+      })
+      .sort((a, b) => (game.ownership[a]!.houses) - (game.ownership[b]!.houses));
+    if (candidates.length > 0) return candidates[0];
+  }
+  // Phase 2: bring monopolies from 3 → 4 houses
+  for (const color of monopolies) {
+    const group = COLOR_GROUPS[color];
+    const candidates = group
+      .filter(id => {
+        const o = game.ownership[id];
+        return o && !o.hotel && o.houses === 3;
+      });
+    if (candidates.length > 0) return candidates[0];
+  }
+  // Phase 3: 4 → hotel
+  for (const color of monopolies) {
+    const group = COLOR_GROUPS[color];
+    const candidates = group
+      .filter(id => {
+        const o = game.ownership[id];
+        return o && !o.hotel && o.houses === 4;
+      });
+    if (candidates.length > 0) return candidates[0];
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------
+// TRADE PROPOSALS — more frequent, smarter offers, willing to pay extra
+// ------------------------------------------------------------------
 function tryAIProposeTrade(
   game: GameState,
   aiPlayerId: string,
   emit: (event: string, data: unknown) => void,
   onStateChange: () => void
 ): boolean {
-  if (Math.random() > 0.25) return false;
+  // 50% chance to consider a trade each turn (was 25%)
+  if (Math.random() > 0.5) return false;
   if (game.pendingTrade || game.pendingAction) return false;
 
   const aiPlayer = game.players.find(p => p.id === aiPlayerId);
   if (!aiPlayer || aiPlayer.properties.length === 0) return false;
 
-  const activePlayers = game.players.filter(
-    p => p.id !== aiPlayerId && !p.bankrupt && p.properties.length > 0
-  );
-  if (activePlayers.length === 0) return false;
+  // Look for groups where AI is missing exactly one property to complete a monopoly
+  const candidates: Array<{
+    color: string;
+    targetSpaceId: number;
+    targetOwnerId: string;
+  }> = [];
 
   for (const color of Object.keys(COLOR_GROUPS)) {
     const group = COLOR_GROUPS[color];
     const aiOwned = group.filter(id => game.ownership[id]?.ownerId === aiPlayerId);
-    if (aiOwned.length === 0 || aiOwned.length === group.length) continue;
+    if (aiOwned.length === 0) continue;
+    if (aiOwned.length !== group.length - 1) continue;
 
-    const missing = group.filter(id => game.ownership[id] && game.ownership[id].ownerId !== aiPlayerId);
+    const missing = group.filter(id => game.ownership[id]?.ownerId !== aiPlayerId);
     if (missing.length !== 1) continue;
-
     const targetSpaceId = missing[0];
-    const targetOwner = game.players.find(
-      p => p.id === game.ownership[targetSpaceId]?.ownerId && !p.bankrupt
-    );
+    const targetOwn = game.ownership[targetSpaceId];
+    if (!targetOwn) continue;
+    const targetOwner = game.players.find(p => p.id === targetOwn.ownerId && !p.bankrupt);
     if (!targetOwner) continue;
 
-    const offerSpaceId = findOfferableProperty(game, aiPlayerId, color);
-    if (offerSpaceId === null) continue;
+    candidates.push({ color, targetSpaceId, targetOwnerId: targetOwner.id });
+  }
 
+  if (candidates.length === 0) return false;
+
+  // Pick the highest-priority color first
+  candidates.sort((a, b) => (COLOR_PRIORITY[b.color] || 1) - (COLOR_PRIORITY[a.color] || 1));
+
+  for (const { color, targetSpaceId, targetOwnerId } of candidates) {
+    const targetOwner = game.players.find(p => p.id === targetOwnerId)!;
     const targetSpace = BOARD_SPACES[targetSpaceId];
-    const offerSpace = BOARD_SPACES[offerSpaceId];
-    const priceDiff = (targetSpace.price || 0) - (offerSpace.price || 0);
-    const offerMoney = priceDiff > 0 ? Math.min(priceDiff, aiPlayer.money - 400) : 0;
-    if (offerMoney < 0 || aiPlayer.money - offerMoney < 300) continue;
+
+    const offerSpaceId = findOfferableProperty(game, aiPlayerId, color);
+
+    // Compute a generous cash sweetener — AI is willing to overpay for a monopoly
+    const targetPrice = targetSpace.price || 0;
+    const offerSpace = offerSpaceId !== null ? BOARD_SPACES[offerSpaceId] : null;
+    const offerPrice = offerSpace?.price || 0;
+
+    // We're paying for monopoly potential — value the target at 1.5x
+    const desiredOfferValue = targetPrice * 1.5;
+    let offerMoney = Math.max(0, Math.round(desiredOfferValue - offerPrice));
+    // Cap so we keep a healthy reserve
+    const maxAffordable = Math.max(0, aiPlayer.money - 300);
+    offerMoney = Math.min(offerMoney, maxAffordable);
+
+    // If offering a property AND cash, ensure the deal is meaningful
+    if (offerSpaceId === null && offerMoney < targetPrice) continue;
+    if (aiPlayer.money - offerMoney < 200) continue;
 
     const result = proposeTrade(game, aiPlayerId, {
       toPlayerId: targetOwner.id,
       offerMoney,
-      offerProperties: [offerSpaceId],
+      offerProperties: offerSpaceId !== null ? [offerSpaceId] : [],
       requestMoney: 0,
       requestProperties: [targetSpaceId],
     });
 
-    if (result.success) {
-      onStateChange();
+    if (!result.success) continue;
 
-      if (targetOwner.isAI) {
-        // AI-to-AI: target responds, then resume proposer's turn
-        setTimeout(() => {
-          if (!game.pendingTrade || game.pendingTrade.fromPlayerId !== aiPlayerId) {
-            aiTurnInProgress.delete(game.roomId);
-            return;
-          }
-          const shouldAccept = decideTradeAccept(game, targetOwner.id);
-          if (shouldAccept) {
-            const r = acceptTrade(game, targetOwner.id);
-            if (r.success) emit("trade_accepted", { events: r.events });
-          } else {
-            rejectTrade(game, targetOwner.id);
-          }
-          onStateChange();
+    onStateChange();
 
-          // Resume the proposer's turn (no trade proposal this time)
+    if (targetOwner.isAI) {
+      setTimeout(() => {
+        if (!game.pendingTrade || game.pendingTrade.fromPlayerId !== aiPlayerId) {
           aiTurnInProgress.delete(game.roomId);
-          setTimeout(() => {
-            scheduleAITurn(game, emit, onStateChange, false);
-          }, AI_ACTION_DELAY_MS);
-        }, AI_TRADE_DELAY_MS);
-      }
-      // Human target: the socket reject_trade/accept_trade handlers will resume via triggerAIIfNeeded
-      // The inProgress lock will be released there too
-      return true;
+          return;
+        }
+        const shouldAccept = decideTradeAccept(game, targetOwner.id);
+        if (shouldAccept) {
+          const r = acceptTrade(game, targetOwner.id);
+          if (r.success) emit("trade_accepted", { events: r.events });
+        } else {
+          rejectTrade(game, targetOwner.id);
+        }
+        onStateChange();
+
+        aiTurnInProgress.delete(game.roomId);
+        setTimeout(() => {
+          scheduleAITurn(game, emit, onStateChange, false);
+        }, AI_ACTION_DELAY_MS);
+      }, AI_TRADE_DELAY_MS);
     }
+    return true;
   }
 
   return false;
 }
 
-function findOfferableProperty(game: GameState, aiPlayerId: string, excludeColor: string): number | null {
+function findOfferableProperty(
+  game: GameState,
+  aiPlayerId: string,
+  excludeColor: string
+): number | null {
   const player = game.players.find(p => p.id === aiPlayerId);
   if (!player) return null;
+
+  // Prefer offering low-value properties that don't help our own monopolies
+  const candidates: Array<{ id: number; score: number }> = [];
 
   for (const spaceId of player.properties) {
     const space = BOARD_SPACES[spaceId];
@@ -230,17 +425,28 @@ function findOfferableProperty(game: GameState, aiPlayerId: string, excludeColor
 
     const group = COLOR_GROUPS[space.color];
     if (!group) continue;
-    const aiOwnsAll = group.every(id => game.ownership[id]?.ownerId === aiPlayerId);
-    if (aiOwnsAll) continue;
+
+    // Don't break up our own monopoly
+    const ownsAll = group.every(id => game.ownership[id]?.ownerId === aiPlayerId);
+    if (ownsAll) continue;
 
     const ownership = game.ownership[spaceId];
     if (ownership && (ownership.houses > 0 || ownership.hotel)) continue;
 
-    return spaceId;
+    // Score: low priority + low price = good to offload
+    const priority = COLOR_PRIORITY[space.color] || 1.0;
+    const score = priority * 1000 + (space.price || 0);
+    candidates.push({ id: spaceId, score });
   }
-  return null;
+
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => a.score - b.score);
+  return candidates[0].id;
 }
 
+// ------------------------------------------------------------------
+// TRADE ACCEPTANCE — accepts when fair, defends against opponent monopolies
+// ------------------------------------------------------------------
 function decideTradeAccept(game: GameState, aiPlayerId: string): boolean {
   const trade = game.pendingTrade;
   if (!trade) return false;
@@ -251,91 +457,79 @@ function decideTradeAccept(game: GameState, aiPlayerId: string): boolean {
   const receiveValue = calcPropertyValue(game, trade.offerMoney, trade.offerProperties, aiPlayerId);
   const giveValue = calcPropertyValue(game, trade.requestMoney, trade.requestProperties, aiPlayerId);
 
-  if (receiveValue < giveValue * 0.85) return false;
+  // Check if accepting would complete OUR monopoly
+  let completesOurMonopoly = false;
+  for (const spaceId of trade.offerProperties) {
+    const space = BOARD_SPACES[spaceId];
+    if (!space.color) continue;
+    const group = COLOR_GROUPS[space.color];
+    const after = group.filter(
+      id => id === spaceId || game.ownership[id]?.ownerId === aiPlayerId
+    ).length;
+    if (after === group.length) completesOurMonopoly = true;
+  }
 
+  // Check if accepting would COMPLETE an opponent's monopoly (defensive!)
+  let completesTheirMonopoly = false;
   for (const spaceId of trade.requestProperties) {
     const space = BOARD_SPACES[spaceId];
     if (!space.color) continue;
     const group = COLOR_GROUPS[space.color];
-    if (!group) continue;
-    const aiOwnsAll = group.every(id => game.ownership[id]?.ownerId === aiPlayerId);
-    if (aiOwnsAll) return false;
+    const others = group.filter(
+      id => id !== spaceId && game.ownership[id]?.ownerId === trade.fromPlayerId
+    ).length;
+    if (others === group.length - 1) completesTheirMonopoly = true;
   }
 
-  if (aiPlayer.money - trade.requestMoney < 200) return false;
+  // Acceptance threshold:
+  //   - completes our monopoly: very lenient (60%)
+  //   - normal: 85%
+  //   - completes their monopoly: must be a great deal (140%)
+  let threshold = 0.85;
+  if (completesOurMonopoly) threshold = 0.6;
+  if (completesTheirMonopoly) threshold = 1.4;
+
+  if (receiveValue < giveValue * threshold) return false;
+
+  // Cash reserve check
+  const reserveAfter = aiPlayer.money - trade.requestMoney + trade.offerMoney;
+  if (reserveAfter < 200) return false;
 
   return true;
 }
 
-function calcPropertyValue(game: GameState, money: number, properties: number[], forPlayerId: string): number {
+function calcPropertyValue(
+  game: GameState,
+  money: number,
+  properties: number[],
+  forPlayerId: string
+): number {
   let value = money;
   for (const spaceId of properties) {
     const space = BOARD_SPACES[spaceId];
-    let propValue = space.price || 0;
+    let propValue = (space.price || 0) * (space.color ? COLOR_PRIORITY[space.color] || 1 : 1);
 
     if (space.color) {
       const group = COLOR_GROUPS[space.color];
       if (group) {
         const alreadyOwned = group.filter(id => game.ownership[id]?.ownerId === forPlayerId).length;
-        if (alreadyOwned === group.length - 1) propValue *= 2.5;
-        else if (alreadyOwned > 0) propValue *= 1.3;
+        // Completes a monopoly — massive multiplier
+        if (alreadyOwned === group.length - 1) propValue *= 3;
+        else if (alreadyOwned > 0) propValue *= 1.4;
       }
+    }
+
+    if (space.type === "railroad") {
+      const owned = countOwnedByType(game, forPlayerId, "railroad");
+      propValue *= 1 + owned * 0.4; // each railroad owned makes the next one more valuable
     }
 
     const ownership = game.ownership[spaceId];
     if (ownership) {
-      propValue += (ownership.houses * (space.houseCost || 0)) * 0.5;
-      if (ownership.hotel) propValue += (space.hotelCost || 0) * 0.5;
+      propValue += ownership.houses * (space.houseCost || 0) * 0.6;
+      if (ownership.hotel) propValue += (space.hotelCost || 0) * 0.6;
     }
     value += propValue;
   }
   return value;
-}
-
-function decidePropertyPurchase(game: GameState, playerId: string): boolean {
-  if (!game.pendingAction || game.pendingAction.spaceId === undefined) return false;
-  const player = game.players.find(p => p.id === playerId);
-  if (!player) return false;
-
-  const { spaceId, amount } = game.pendingAction;
-  if (amount === undefined) return false;
-  if (player.money - amount < 200) return false;
-
-  const space = BOARD_SPACES[spaceId];
-  if (space.type === "railroad") return true;
-  if (space.type === "utility") return true;
-
-  if (space.color) {
-    const colorGroup = COLOR_GROUPS[space.color];
-    const ownedInGroup = colorGroup.filter(id => game.ownership[id]?.ownerId === playerId).length;
-    if (ownedInGroup > 0) return true;
-    if (amount <= 200) return true;
-    if (amount <= 300 && player.money > 800) return true;
-    if (amount > 300 && player.money > 1200) return true;
-  }
-
-  return false;
-}
-
-function tryBuildHouses(game: GameState, playerId: string): void {
-  const player = game.players.find(p => p.id === playerId);
-  if (!player || player.money < 400) return;
-
-  for (const spaceId of player.properties) {
-    const space = BOARD_SPACES[spaceId];
-    if (!space.color || !space.houseCost) continue;
-
-    const colorGroup = COLOR_GROUPS[space.color];
-    if (!colorGroup) continue;
-
-    const ownsAll = colorGroup.every(id => game.ownership[id]?.ownerId === playerId);
-    if (!ownsAll) continue;
-
-    const ownership = game.ownership[spaceId];
-    if (!ownership || ownership.hotel || ownership.houses >= 2) continue;
-    if (player.money < space.houseCost + 300) continue;
-
-    buildHouse(game, playerId, spaceId);
-    break;
-  }
 }
