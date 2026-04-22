@@ -15,6 +15,7 @@ export interface Player {
   properties: number[];
   inJail: boolean;
   jailTurns: number;
+  consecutiveDoubles: number;
   getOutOfJailCards: number;
   isActive: boolean;
   bankrupt: boolean;
@@ -104,6 +105,7 @@ export function addPlayer(game: GameState, playerId: string, name: string, isAI 
     properties: [],
     inJail: false,
     jailTurns: 0,
+    consecutiveDoubles: 0,
     getOutOfJailCards: 0,
     isActive: true,
     bankrupt: false,
@@ -168,10 +170,15 @@ export function rollDice(game: GameState, playerId: string): {
   game.lastDice = [d1, d2];
   const events: string[] = [];
 
+  // Track if this roll came from being in jail — escaping with doubles does NOT
+  // grant another turn and does NOT count toward consecutive doubles.
+  let escapedJailWithDoubles = false;
+
   if (current.inJail) {
     if (isDoubles) {
       current.inJail = false;
       current.jailTurns = 0;
+      escapedJailWithDoubles = true;
       events.push(`${current.name} rolled doubles and escaped jail!`);
     } else {
       current.jailTurns++;
@@ -188,6 +195,24 @@ export function rollDice(game: GameState, playerId: string): {
     }
   }
 
+  // Track consecutive doubles (only for non-jail-escape rolls).
+  // Three doubles in a row = speeding to jail (no movement on the 3rd roll).
+  if (isDoubles && !escapedJailWithDoubles) {
+    current.consecutiveDoubles++;
+    if (current.consecutiveDoubles >= 3) {
+      current.position = 10;
+      current.inJail = true;
+      current.jailTurns = 0;
+      current.consecutiveDoubles = 0;
+      events.push(`${current.name} rolled three doubles in a row and was sent to jail for speeding!`);
+      advanceTurn(game);
+      game.lastMessage = events[events.length - 1];
+      return { dice: [d1, d2], events };
+    }
+  } else if (!isDoubles) {
+    current.consecutiveDoubles = 0;
+  }
+
   const oldPos = current.position;
   current.position = (current.position + total) % 40;
 
@@ -202,7 +227,8 @@ export function rollDice(game: GameState, playerId: string): {
   handleLanding(game, current, space, events);
 
   if (!game.pendingAction) {
-    if (!isDoubles) {
+    // Escaping jail with doubles does NOT grant another roll
+    if (!isDoubles || escapedJailWithDoubles) {
       advanceTurn(game);
     } else {
       events.push(`${current.name} rolled doubles! Roll again.`);
@@ -224,6 +250,7 @@ function handleLanding(game: GameState, player: Player, space: BoardSpace, event
       player.position = 10;
       player.inJail = true;
       player.jailTurns = 0;
+      player.consecutiveDoubles = 0;
       events.push(`${player.name} is going to Jail!`);
       break;
 
@@ -355,6 +382,7 @@ function drawCard(game: GameState, player: Player, deck: "chance" | "community_c
       player.position = 10;
       player.inJail = true;
       player.jailTurns = 0;
+      player.consecutiveDoubles = 0;
       events.push(`${player.name} is going to Jail!`);
       break;
     case "pay_each":
